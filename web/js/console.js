@@ -5,6 +5,7 @@
 // later gets a replay. The grid follows the window (as many cells as fit) and the shell is told the new size.
 import { bridge } from "./bridge.js";
 import { skinCss } from "./skin.js";
+import { getTerminal } from "./zoom.js";
 
 export const SHELL = { input: "jarvis/console/input", attach: "jarvis/console/attach", out: "jarvis/console/out",
                        missing: "The console service is not running. Restart JARVIS (python boot.py) to start it.",
@@ -43,7 +44,7 @@ function unitAt(host) {
   el.remove();
   return u;
 }
-const fontPx = (host) => Math.max(9, Math.round(FONT_PX * unitAt(host) * 2) / 2);
+const fontPx = (host) => Math.max(9, Math.round(FONT_PX * unitAt(host) * getTerminal() * 2) / 2);      // the terminal has its own zoom on top of the dashboard's (zoom.js)
 const FONT = '"Cascadia Mono", "Cascadia Code", "JetBrains Mono", ui-monospace, Consolas, "DejaVu Sans Mono", monospace';
 
 /** A terminal in `host` (an element with a size) on `service` (SHELL). Returns { fit, focus, dispose }. Needs loadXterm() to have finished. */
@@ -93,7 +94,7 @@ export function createConsole(host, service = SHELL) {
   }
   const later = () => { clearTimeout(timer); timer = setTimeout(fit, 60); };
   const ro = new ResizeObserver(later); ro.observe(host);
-  window.addEventListener("jarvis-unit", later); window.addEventListener("jarvis-widget-zoom", later);
+  window.addEventListener("jarvis-unit", later); window.addEventListener("jarvis-widget-zoom", later); window.addEventListener("jarvis-term-zoom", later);
 
   fit();
   bridge.pub(service.attach, "1");                                   // the shell starts if it is not running; whatever it printed lately comes back as a replay
@@ -101,6 +102,6 @@ export function createConsole(host, service = SHELL) {
   const quiet = setTimeout(() => { if (!heard) term.write("\x1b[33m" + service.missing + "\x1b[0m\r\n"); }, 3000);
   return {
     fit, focus: () => term.focus(),
-    dispose() { off(); ro.disconnect(); clearTimeout(timer); clearTimeout(quiet); window.removeEventListener("jarvis-unit", later); window.removeEventListener("jarvis-widget-zoom", later); term.dispose(); },
+    dispose() { off(); ro.disconnect(); clearTimeout(timer); clearTimeout(quiet); window.removeEventListener("jarvis-unit", later); window.removeEventListener("jarvis-widget-zoom", later); window.removeEventListener("jarvis-term-zoom", later); term.dispose(); },
   };
 }

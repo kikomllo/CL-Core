@@ -4,6 +4,8 @@
 
 export const GLOBAL_RANGE = [0.6, 2];
 export const WIDGET_RANGE = [0.5, 2.5];
+export const TERMINAL_RANGE = [0.6, 3];      // the shell terminal has its own zoom (it is read at a different distance than the chat) ...
+export const TERMINAL_DEFAULT = 1.3;         // ... and starts larger than the rest of the UI
 export const STEP = 0.1;
 
 /** A usable zoom: a number in the range (rounded to 1 %), 1 for anything else. */

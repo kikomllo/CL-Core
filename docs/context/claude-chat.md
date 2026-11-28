@@ -57,6 +57,17 @@ main screen kept its 120-column dividers; only a shrink redraws), so a window-sh
 - Links never navigate the dashboard: `claude-chat.js` calls `openExternal` (shell IPC `shell:open-external`, http/https only).
 - The terminal bridge's PTY session still starts at boot (it is the fallback and the Qt widget's); not starting it while the chat is online is a to-do.
 
+## Zoom
+The chat follows the dashboard's zoom and the window's own zoom like every window. The shell terminal (`>_`) has **its own zoom on top** (`zoom.js`
+`getTerminal` / `setTerminal`, `TERMINAL_RANGE` 60-300 %, default 130 %, localStorage `jarvis.zoom.terminal.v1`, shared by every window): Ctrl + / - / 0 and
+Ctrl+wheel act on it while the keyboard or the pointer is in a terminal (`.cl-term`) and on the whole UI everywhere else; `console.js` multiplies its text size
+by it and refits on `jarvis-term-zoom`.
+
+## Menus above the composer
+The model list and the slash list are anchored to the composer's width, capped to the room above it (`--room`, set by `fitMenu`) and scroll inside the window.
+The slash list follows what was typed (`slashQuery`); arrowing writes the highlighted command into the text bar as a preview and scrolls it into view; Enter / Tab
+complete it, Escape puts back what was typed. All of the CLI's commands are reachable, not only the first few.
+
 ## Tests
 `tests/test_clChatTranscript.py` (recorded events), `tests/test_clClaudeChat.py` (service with a fake session, the process wrapper with a fake process, voice),
 `tests/test_webChat.py` (markdown and model under node, wiring). Live check: `JARVIS_SHELL_TEST=1 ... JARVIS_SHELL_EVAL=<js that clicks the Claude pill, types, waits>`

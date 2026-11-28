@@ -239,7 +239,9 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
     pop.replaceChildren(...(store.info.models || []).map((m) => h("button", { class: "cc-pop-item", type: "button", role: "menuitem", onclick: () => { bridge.pub(TOPIC_IN, { kind: "set_model", model: m.value }); pop.hidden = true; } },
       h("b", {}, m.name), h("span", {}, m.description))));
   }
-  function togglePop() { if (!pop.hidden) { pop.hidden = true; return; } paintPop(); pop.hidden = !pop.children.length; }
+  // a menu above the composer is as tall as the room above it, never taller than the window: it scrolls instead
+  const fitMenu = (el) => { el.style.setProperty("--room", `${Math.max(72, dock.offsetTop - 10)}px`); };
+  function togglePop() { if (!pop.hidden) { pop.hidden = true; return; } paintPop(); pop.hidden = !pop.children.length; if (!pop.hidden) fitMenu(pop); }
   document.addEventListener("pointerdown", (e) => { if (!pop.hidden && !pop.parentElement.contains(e.target)) pop.hidden = true; });
   const setMode = (mode) => bridge.pub(TOPIC_IN, { kind: "set_mode", mode });
 
@@ -267,29 +269,42 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
   function send() {
     const text = input.value.trim();
     if (!text && !attachments.length) return;
-    if (text.toLowerCase() === "/terminal") { input.value = ""; autosize(); paintSlash(); onTerminal(); return; }      // a local command: never sent to Claude
+    if (text.toLowerCase() === "/terminal") { input.value = ""; slashQuery = ""; autosize(); paintSlash(); onTerminal(); return; }      // a local command: never sent to Claude
     bridge.pub(TOPIC_IN, { kind: "send", text, images: attachments.map((a) => ({ media_type: a.media_type, data: a.data })) });
-    input.value = ""; attachments = []; paintAtts(); historyAt = -1; draft = ""; autosize(); paintSlash(); paintStatus();
+    input.value = ""; slashQuery = ""; attachments = []; paintAtts(); historyAt = -1; draft = ""; autosize(); paintSlash(); paintStatus();
     stick = true; toBottom(true);
   }
   const stop = () => bridge.pub(TOPIC_IN, { kind: "interrupt" });
 
+  // The slash menu follows what was TYPED (slashQuery); arrowing through it writes the highlighted command into the text bar as a preview, without changing
+  // the list, and keeps the highlighted line in view. Enter or Tab completes it ("/compact "), Escape puts back what was typed, a click completes too.
+  let slashQuery = "";
   function paintSlash() {
-    const found = slashMatches([...store.info.commands, LOCAL_COMMAND], input.value);
+    const found = slashMatches([...store.info.commands, LOCAL_COMMAND], slashQuery, 200);
     slashAt = Math.min(slashAt, Math.max(found.length - 1, 0));
     slash.hidden = !found.length;
-    slash.replaceChildren(...found.map((c, i) => h("button", { class: `cc-slash-item${i === slashAt ? " on" : ""}`, type: "button", role: "option", "aria-selected": String(i === slashAt),
-      onpointerdown: (e) => { e.preventDefault(); pick(c); } }, h("b", {}, `/${c.name}`), h("span", {}, c.description || ""))));
+    slash.replaceChildren(...found.map((c, i) => h("button", { class: "cc-slash-item", type: "button", role: "option",
+      onpointerenter: () => { slashAt = i; markSlash(false); }, onpointerdown: (e) => { e.preventDefault(); pick(c); } }, h("b", {}, `/${c.name}`), h("span", {}, c.description || ""))));
     slash._found = found;
+    if (found.length) { fitMenu(slash); markSlash(true); }
   }
-  function pick(c) { input.value = `/${c.name} `; slash.hidden = true; input.focus(); autosize(); }
+  function markSlash(reveal) {
+    [...slash.children].forEach((el, i) => { el.classList.toggle("on", i === slashAt); el.setAttribute("aria-selected", String(i === slashAt)); });
+    if (reveal && slash.children[slashAt]) slash.children[slashAt].scrollIntoView({ block: "nearest" });
+  }
+  function pick(c) { input.value = `/${c.name} `; slashQuery = input.value; slash.hidden = true; input.focus(); autosize(); }
 
-  input.addEventListener("input", () => { slashAt = 0; autosize(); paintSlash(); paintStatus(); });
+  input.addEventListener("input", () => { slashQuery = input.value; slashAt = 0; autosize(); paintSlash(); paintStatus(); });
   input.addEventListener("keydown", (e) => {
     const menu = !slash.hidden && slash._found && slash._found.length;
-    if (menu && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); slashAt = (slashAt + (e.key === "ArrowDown" ? 1 : slash._found.length - 1)) % slash._found.length; paintSlash(); return; }
-    if (menu && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !input.value.includes(" ")))) { e.preventDefault(); pick(slash._found[slashAt]); return; }
-    if (e.key === "Escape") { e.preventDefault(); if (menu) { slash.hidden = true; } else if (isBusy(store.status)) stop(); else closePanel(); return; }
+    if (menu && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      slashAt = (slashAt + (e.key === "ArrowDown" ? 1 : slash._found.length - 1)) % slash._found.length;
+      markSlash(true); input.value = `/${slash._found[slashAt].name}`; autosize();
+      return;
+    }
+    if (menu && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) { e.preventDefault(); pick(slash._found[slashAt]); return; }
+    if (e.key === "Escape") { e.preventDefault(); if (menu) { slash.hidden = true; input.value = slashQuery; autosize(); } else if (isBusy(store.status)) stop(); else closePanel(); return; }
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); return; }
     if (e.key === "Tab" && e.shiftKey) { e.preventDefault(); setMode(nextMode(store.status.mode)); return; }
     if (e.key === "ArrowUp" && !input.value.slice(0, input.selectionStart).includes("\n") && history.length && (input.value === "" || historyAt >= 0)) {

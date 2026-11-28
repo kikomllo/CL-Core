@@ -142,6 +142,7 @@ class TestSmallThings:
         assert run("chat-model.js", 'M.prettyModel("claude-opus-5-5")') == "Opus 5.5"
         assert run("chat-model.js", 'M.prettyModel("claude-sonnet-5-5")') == "Sonnet 5.5"
         assert run("chat-model.js", 'M.prettyModel("something")') == "something"
+        assert [run("chat-model.js", f'M.prettyModel("{n}")') for n in ("sonnet", "default")] == ["Sonnet", "Default"]
 
     def test_usage_text(self):
         assert run("chat-model.js", '[M.formatCost(0.1271), M.formatCost(2.5), M.formatCost(0), M.ratePercent(0.38), M.ratePercent(null)]') == ["$0.127", "$2.50", "", 38, None]
@@ -225,6 +226,29 @@ class TestWorkbench:
         assert run("chat-model.js", 'M.layoutFor(520, 500)')["mode"] == "rail" and run("chat-model.js", 'M.layoutFor(519, 500)')["mode"] == "strip"
         assert run("chat-model.js", 'M.layoutFor(360, 300)') == {"mode": "strip", "short": True, "tiny": True}
         assert run("chat-model.js", 'M.layoutFor(900, 379)')["short"] is True and run("chat-model.js", 'M.layoutFor(900, 380)')["short"] is False
+
+
+class TestMenus:
+    def test_the_menus_above_the_composer_are_as_tall_as_the_room_and_no_wider_than_it(self):
+        css, js = read("web", "css", "27-claude-chat.css"), read("web", "js", "claude-chat.js")
+        assert "--room" in js and js.count("fitMenu(") >= 2 and css.count("var(--room") == 2      # the model list and the slash list scroll inside the window
+        pop = re.search(r"\.cc-pop \{[^}]*\}", css).group(0)
+        assert "left: calc(12 * var(--u))" in pop and "right: calc(12 * var(--u))" in pop and "min-width" not in pop
+
+
+class TestSlashMenu:
+    """Arrowing through the slash list writes the highlighted command into the text bar and keeps it in view; the list itself follows what was typed."""
+
+    def test_the_list_follows_what_was_typed_and_the_highlight_scrolls_into_view(self):
+        js = read("web", "js", "claude-chat.js")
+        assert "slashQuery" in js and "scrollIntoView({ block: \"nearest\" })" in js
+        assert "input.value = `/${slash._found[slashAt].name}`" in js          # the preview in the text bar
+        assert "input.value = slashQuery" in js                                # Escape puts back what was typed
+        assert "slashMatches([...store.info.commands, LOCAL_COMMAND], slashQuery, 200)" in js
+
+    def test_every_command_can_be_reached_not_only_the_first_eight(self):
+        many = ", ".join('{name: "c%d"}' % i for i in range(60))
+        assert len(run("chat-model.js", f'M.slashMatches([{many}], "/", 200)')) == 60
 
 
 class TestWorkbenchWiring:

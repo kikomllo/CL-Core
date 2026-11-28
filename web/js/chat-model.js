@@ -103,7 +103,8 @@ export const isImage = (file) => !!file && IMAGE_TYPES.includes(file.type);
 /** "claude-opus-5-5" -> "Opus 5.5" (anything else as it is). */
 export function prettyModel(id) {
   const m = /^claude-([a-z]+)-(\d+)-(\d+)/i.exec(id || "");
-  return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}.${m[3]}` : id || "";
+  if (m) return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}.${m[3]}`;
+  return ["opus", "sonnet", "haiku", "fable"].includes(id) ? `${id[0].toUpperCase()}${id.slice(1)}` : id === "default" ? "Default" : id || "";      // the CLI's own short names
 }
 
 // ---- the Workbench: the conversation on one side, what Claude is doing (steps, files changed, a pending permission) in a panel on the other

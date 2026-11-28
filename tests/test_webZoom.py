@@ -133,3 +133,20 @@ def test_frames_are_made_of_the_unzoomed_unit_so_a_global_zoom_leaves_them_alone
     assert "const u = baseUnit(), layout = widgetMode" in ui and "const u = baseUnit(), layouts = loadLayout();" in ui
     assert "resizeSelf" not in widget, "a floating window's OS window no longer follows the global zoom"
     assert "--ub: 1px;" in web_css()
+
+
+class TestTerminalZoom:
+    """The shell terminal has a zoom of its own (it is read at another distance than the chat), larger by default."""
+
+    def test_it_has_its_own_range_and_a_larger_default(self):
+        model = _read("web", "js", "zoom-model.js")
+        assert "TERMINAL_RANGE = [0.6, 3]" in model and "TERMINAL_DEFAULT = 1.3" in model
+
+    def test_keys_and_wheel_in_a_terminal_zoom_the_terminal_and_not_the_ui(self):
+        js = _read("web", "js", "zoom.js")
+        assert 'inTerminal(document.activeElement)' in js and 'inTerminal(e.target)' in js and "setTerminal(" in js and "showTerminalBadge()" in js
+        assert 'window.dispatchEvent(new Event("jarvis-term-zoom"))' in js
+
+    def test_the_terminal_text_follows_it_and_refits_when_it_changes(self):
+        page = _read("web", "js", "console.js")
+        assert "* getTerminal() *" in page and 'addEventListener("jarvis-term-zoom", later)' in page and 'removeEventListener("jarvis-term-zoom", later)' in page

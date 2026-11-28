@@ -1,6 +1,6 @@
 // The zoom state and its input (keys, Ctrl+wheel, a badge that says the level). The maths is in zoom-model.js. The state is kept in localStorage,
 // which the dashboard and every floating window share, so a change in one reaches the others through the "storage" event.
-import { clampZoom, stepZoom, wheelSteps, zoomKey, parseZoomState, percent, WIDGET_RANGE } from "./zoom-model.js";
+import { clampZoom, stepZoom, wheelSteps, zoomKey, parseZoomState, percent, WIDGET_RANGE, TERMINAL_RANGE, TERMINAL_DEFAULT } from "./zoom-model.js";
 
 const KEY = "jarvis.zoom.v1";
 const load = () => { try { return parseZoomState(JSON.parse(localStorage.getItem(KEY))); } catch { return parseZoomState(null); } };
@@ -9,6 +9,21 @@ const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } c
 const announce = () => window.dispatchEvent(new CustomEvent("jarvis-zoom", { detail: { global: state.global } }));
 
 export const getGlobal = () => state.global;
+
+// The shell terminal's own zoom: a factor on its text size, on top of the global and the window's zoom. Ctrl + / - / 0 and Ctrl+wheel act on it while the
+// pointer or the keyboard is in a terminal (.cl-term), on the rest of the UI everywhere else. Kept in localStorage like the others, shared by every window.
+const TERM_KEY = "jarvis.zoom.terminal.v1";
+const loadTerminal = () => { try { const n = Number(JSON.parse(localStorage.getItem(TERM_KEY))); return n > 0 ? clampZoom(n, TERMINAL_RANGE) : TERMINAL_DEFAULT; } catch { return TERMINAL_DEFAULT; } };
+let terminal = loadTerminal();
+export const getTerminal = () => terminal;
+export function setTerminal(z) {
+  const n = clampZoom(z, TERMINAL_RANGE);
+  if (n === terminal) return;
+  terminal = n;
+  try { localStorage.setItem(TERM_KEY, JSON.stringify(n)); } catch { /* private mode */ }
+  window.dispatchEvent(new Event("jarvis-term-zoom"));
+}
+const inTerminal = (el) => !!(el && el.closest && el.closest(".cl-term"));
 
 /** Sets the zoom of the whole UI (the unit follows, and the windows with it). */
 export function setGlobal(z) {
@@ -38,6 +53,7 @@ export function resetWidgets() {
 }
 
 addEventListener("storage", (e) => {                                  // another window of the UI changed something: tell this one what differs
+  if (e.key === TERM_KEY) { const n = loadTerminal(); if (n !== terminal) { terminal = n; window.dispatchEvent(new Event("jarvis-term-zoom")); } return; }
   if (e.key !== KEY) return;
   const before = state; state = load();
   if (before.global !== state.global) announce();
@@ -58,6 +74,7 @@ function showBadge(text, onReset) {
   badgeTimer = setTimeout(() => { badge.hidden = true; }, 1400);
 }
 const showWidgetBadge = (id, title) => showBadge(`${title} ${percent(getWidget(id))} %`, () => { setWidget(id, 1); showWidgetBadge(id, title); });
+const showTerminalBadge = () => showBadge(`Terminal ${percent(terminal)} %`, () => { setTerminal(TERMINAL_DEFAULT); showTerminalBadge(); });
 const showGlobalBadge = () => showBadge(`Zoom ${percent(state.global)} %`, () => { setGlobal(1); showGlobalBadge(); });
 
 // ---------------------------------------------------------------- input
@@ -68,6 +85,14 @@ export function startZoomInput({ enabled = () => document.documentElement.datase
   addEventListener("wheel", (e) => {
     if (!e.ctrlKey || !enabled()) return;
     e.preventDefault();
+    if (!e.altKey && inTerminal(e.target)) {                      // over the terminal the wheel is the terminal's own zoom
+      const t = wheelSteps(acc, e.deltaY); acc = t.acc;
+      if (!t.steps) return;
+      let z = terminal;
+      for (let i = 0; i < Math.abs(t.steps); i++) z = stepZoom(z, Math.sign(t.steps), TERMINAL_RANGE);
+      setTerminal(z); showTerminalBadge();
+      return;
+    }
     // over a window the wheel is that window's zoom (a floating window is one window: the whole page); with Alt, or over empty space, the whole UI's
     const win = !e.altKey && ((e.target.closest && e.target.closest(".win")) || (document.documentElement.dataset.mode === "widget" && document.querySelector(".win")));
     const r = wheelSteps(acc, e.deltaY); acc = r.acc;
@@ -86,6 +111,11 @@ export function startZoomInput({ enabled = () => document.documentElement.datase
     const k = zoomKey(e);
     if (!k || !enabled()) return;
     e.preventDefault(); e.stopPropagation();                    // before a terminal window can take Ctrl+- for itself
+    if (inTerminal(document.activeElement)) {                   // typing in the terminal: its own zoom
+      setTerminal(k === "reset" ? TERMINAL_DEFAULT : stepZoom(terminal, k === "in" ? 1 : -1, TERMINAL_RANGE));
+      showTerminalBadge();
+      return;
+    }
     setGlobal(k === "reset" ? 1 : stepZoom(state.global, k === "in" ? 1 : -1));
     showGlobalBadge();
   }, true);
