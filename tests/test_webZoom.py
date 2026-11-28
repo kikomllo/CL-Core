@@ -91,7 +91,7 @@ def test_the_unit_carries_the_zoom_and_the_overlay_is_not_zoomed():
 
 def test_windows_follow_a_changed_unit_and_terminals_measure_again():
     assert 'addEventListener("jarvis-unit", () => { refit();' in _read("web", "js", "ui.js")
-    assert 'window.addEventListener("jarvis-unit", onUnit)' in _read("web", "js", "claude-mirror.js")
+    assert 'window.addEventListener("jarvis-unit", later)' in _read("web", "js", "console.js")
     assert 'window.addEventListener("jarvis-unit", later)' in _read("web", "js", "console.js")
 
 

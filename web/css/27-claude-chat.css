@@ -108,6 +108,7 @@ details.cc-think { display: block; } details.cc-think > summary { display: flex;
 .cc-chip { padding: calc(1 * var(--u)) calc(9 * var(--u)); border-radius: 999px; border: 1px solid var(--divider); background: none; color: var(--text-dim); font: inherit; cursor: pointer; }
 .cc-chip:hover { color: var(--accent); border-color: var(--panel-border-strong); }
 .cc-chip[data-mode="plan"] { color: var(--accent); border-color: var(--panel-border); } .cc-chip[data-mode="bypassPermissions"] { color: #ff8a7a; border-color: rgba(255,110,90,.4); }
+.cc-chip.off { opacity: .6; text-decoration: line-through; }
 .cc-modelwrap { position: relative; }
 .cc-pop { position: absolute; left: 0; bottom: calc(100% + 6 * var(--u)); z-index: 5; min-width: calc(260 * var(--u)); padding: calc(4 * var(--u)); border: 1px solid var(--panel-border-strong); border-radius: calc(9 * var(--u)); background: var(--panel); box-shadow: 0 calc(6 * var(--u)) calc(20 * var(--u)) rgba(0,0,0,.6); }
 .cc-pop-item, .cc-slash-item { display: flex; flex-direction: column; align-items: flex-start; gap: 0; width: 100%; padding: calc(5 * var(--u)) calc(9 * var(--u)); border: 0; border-radius: calc(6 * var(--u)); background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }

@@ -36,30 +36,9 @@ def test_the_page_talks_to_the_service_by_the_same_topics():
         assert topic in page and topic in read("src", "clConsole.py")
 
 
-def test_the_claude_window_switches_to_it_locally_and_never_sends_the_slash_commands_as_text():
-    js = read("web", "js", "claude.js")
-    assert 'import { loadXterm, createConsole, SHELL, CLAUDE } from "./console.js"' in js
-    assert "onclick: () => showTerm(!termView)" in js
-    mirror = read("web", "js", "claude-mirror.js")
-    assert 'value.trim() === "/terminal"' in mirror and "onSwitch(true)" in mirror
-
-
 def test_copy_and_paste_are_handled_in_the_terminal():
     page = read("web", "js", "console.js")
     assert "attachCustomKeyEventHandler" in page and "navigator.clipboard" in page and 'k === "v"' in page
-
-
-def test_the_claude_grid_is_tall_enough_for_its_input_box():
-    """Claude draws no input box in a grid of about 36 rows or fewer (measured on the live session), so its fixed grid has 40."""
-    assert "grid: { cols: 120, rows: 40 }" in read("web", "js", "console.js")
-
-
-def test_the_claude_session_is_drawn_by_a_terminal_when_the_bridge_streams_it():
-    js = read("web", "js", "claude.js")
-    assert 'm.raw ? "raw" : "mirror"' in js and "createConsole(claudeHost, CLAUDE)" in js
-    page = read("web", "js", "console.js")
-    for topic in ("jarvis/claude/input", "jarvis/claude/attach", "jarvis/claude/out"):
-        assert topic in page and topic in read("src", "clClaudeBridge.py")
 
 
 def test_a_terminal_whose_service_is_not_running_says_so():
@@ -70,27 +49,10 @@ def test_a_terminal_whose_service_is_not_running_says_so():
 def test_a_terminal_never_sets_its_windows_minimum_size():
     """Live 2026-11-28: the terminal's own content (40 rows at a font that grows with the window) was counted as the window's fixed content, so the
     minimum size grew with the window (772x492 for a 760x480 window) and it could not be dragged smaller. It is an elastic region like the other terminals."""
-    assert '".t-screen, .cl-screen, .cl-term"' in read("web", "js", "ui.js")
+    ui = read("web", "js", "ui.js")
+    assert '".t-screen, .cl-term"' in ui and '".cc-body"' in ui      # the shell terminal and the Claude chat's conversation
 
 
-def test_the_claude_grid_is_fixed_and_is_the_bridges_own_size():
-    """The Claude session is never resized by the dashboard: its grid is the bridge's size, only the text follows the window and the zoom."""
-    page = read("web", "js", "console.js")
-    cols, rows = re.search(r"grid: \{ cols: (\d+), rows: (\d+) \}", page).groups()
-    src = read("src", "utils", "clClaudeSession.py")
-    assert f"COLS = {cols}" in src and f"ROWS = {rows}" in src
-    assert "if (!fixed) term.onResize" in page            # nothing a fixed grid does ever reaches the session as a resize
-
-
-def test_zooming_scales_the_text_of_the_fixed_grid():
-    """Live 2026-11-28: the text was fitted to the window after every zoom, so Ctrl + / zoomed nothing. It is fitted at no zoom and the zoom (global or
-    the window's own, measured with a probe because a window's --u is a calc()) scales that size."""
+def test_the_zoom_scales_the_terminals_text_and_a_window_s_own_zoom_counts():
     js = read("web", "js", "console.js")
-    assert "function unitsAt(host)" in js and "set(Math.max(MIN_FONT_PX, half(size * Math.max(1, u / ub))))" in js
-
-
-def test_opening_the_claude_window_never_resizes_the_session():
-    """The drawing that resizes the grid (claude-mirror.js) is only created once a snapshot says the backend has no raw stream."""
-    js = read("web", "js", "claude.js")
-    assert 'if (k === "mirror" && !mirror) { mirror = createMirror' in js and "claude.resize" not in js
-    assert "claude.resize" not in read("web", "js", "console.js")
+    assert "function unitAt(host)" in js and "calc(100 * var(--u))" in js and "jarvis-widget-zoom" in js

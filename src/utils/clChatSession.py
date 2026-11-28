@@ -39,6 +39,7 @@ def clean_env(env: Dict[str, str], config_dir: str) -> Dict[str, str]:
 
 def build_args(binary: str, model: Optional[str] = None, mode: Optional[str] = None, continue_session: bool = False,
                extra: Optional[List[str]] = None) -> List[str]:
+    """`extra`: more arguments as they are (--settings, --append-system-prompt-file)."""
     args = [binary, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--permission-prompt-tool", "stdio"]
     if model:
@@ -62,12 +63,13 @@ class ChatSession:
 
     def __init__(self, on_event: Callable[[Dict[str, Any]], None], on_exit: Callable[[Optional[int]], None], cwd: str, config_dir: str,
                  model: Optional[str] = None, mode: Optional[str] = None, continue_session: bool = False, spawn=None,
-                 binary: Optional[str] = None, env: Optional[Dict[str, str]] = None):
+                 binary: Optional[str] = None, env: Optional[Dict[str, str]] = None, extra_args: Optional[List[str]] = None):
         self._on_event, self._on_exit = on_event, on_exit
         self._cwd, self._config_dir = cwd, config_dir
         self._model, self._mode, self._continue = model, mode, continue_session
         self._spawn = spawn or _default_spawn
         self._binary = binary
+        self._extra = list(extra_args or [])
         self._env = env if env is not None else os.environ
         self._proc = None
         self._lock = threading.Lock()
@@ -82,7 +84,7 @@ class ChatSession:
         with self._lock:
             if self._proc is not None:
                 return
-            args = build_args(self._binary or claude_binary(), self._model, self._mode, self._continue)
+            args = build_args(self._binary or claude_binary(), self._model, self._mode, self._continue, self._extra)
             self._proc = self._spawn(args, self._cwd, clean_env(self._env, self._config_dir))
             self._alive = True
         threading.Thread(target=self._read_loop, name="chat-reader", daemon=True).start()

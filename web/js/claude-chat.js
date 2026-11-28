@@ -52,8 +52,9 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
   const modeChip = h("button", { class: "cc-chip", type: "button", title: "Permissions: how much Claude asks before acting (Shift+Tab)", onclick: () => setMode(nextMode(store.status.mode)) });
   const modelChip = h("button", { class: "cc-chip", type: "button", title: "Model", onclick: () => togglePop() });
   const pop = h("div", { class: "cc-pop", role: "menu", hidden: true });
+  const speakChip = h("button", { class: "cc-chip", type: "button", title: "Read Claude's answers aloud", onclick: () => bridge.pub(TOPIC_IN, { kind: "set_speak", on: store.status.speak === false }) });
   const usage = h("span", { class: "cc-usage" });
-  const meta = h("div", { class: "cc-meta" }, modeChip, h("span", { class: "cc-modelwrap" }, modelChip, pop), h("span", { class: "cc-spacer" }), usage);
+  const meta = h("div", { class: "cc-meta" }, modeChip, h("span", { class: "cc-modelwrap" }, modelChip, pop), speakChip, h("span", { class: "cc-spacer" }), usage);
   const dock = h("div", { class: "cc-dock" }, slash, atts, h("div", { class: "cc-compose" }, input, sendBtn), meta);
   const root = h("div", { class: "cc" }, h("div", { class: "cc-body" }, scroll, jump), hintBar, dock);
   host.append(root);
@@ -109,7 +110,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
 
   function build(item) {
     switch (item.kind) {
-      case "user": return h("div", { class: "cc-item cc-user" }, h("div", { class: "cc-bubble" }, item.text, item.images ? h("span", { class: "cc-imgnote" }, ` · ${item.images} image${item.images > 1 ? "s" : ""}`) : null));
+      case "user": return h("div", { class: "cc-item cc-user" }, h("div", { class: "cc-bubble" }, item.text, item.voice ? h("span", { class: "cc-imgnote" }, " · by voice") : null, item.images ? h("span", { class: "cc-imgnote" }, ` · ${item.images} image${item.images > 1 ? "s" : ""}`) : null));
       case "assistant": return assistantEl(item);
       case "thinking":
         if (!item.text) return item.streaming ? h("div", { class: "cc-item cc-think live" }, claudeMark(12), h("span", {}, "Thinking")) : h("div", { class: "cc-item", hidden: true });
@@ -156,6 +157,8 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
     modeChip.textContent = modeLabel(s.mode);
     modeChip.dataset.mode = s.mode || "";
     modelChip.textContent = `${prettyModel(s.model) || "Model"} ▾`;
+    speakChip.textContent = s.speak === false ? "Voice off" : "Voice on";
+    speakChip.classList.toggle("off", s.speak === false);
     const rate = ratePercent(s.rate), cost = formatCost(s.cost);
     usage.textContent = [rate != null ? `${rate}% of the 5h limit` : "", cost].filter(Boolean).join(" · ");
     onState({ busy, text: stateText(s), state: s.state });

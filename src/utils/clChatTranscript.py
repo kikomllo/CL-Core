@@ -5,7 +5,7 @@ their results, permission requests, the end of a turn. This turns that stream in
 and `feed(event)` returns the ops that change it (`upsert` an item, `status`), so the page only ever has to draw items by id.
 
 Items (all have `id` and `kind`):
-  user        {text, images}
+  user        {text, images, voice}
   assistant   {text, streaming}
   thinking    {text, streaming}
   tool        {name, input, summary, status: running|done|error, result}
@@ -44,7 +44,7 @@ def _result_text(content: Any) -> str:
 class ChatTranscript:
     def __init__(self) -> None:
         self.items: List[Dict[str, Any]] = []
-        self.status: Dict[str, Any] = {"state": "idle", "model": None, "mode": None, "session_id": None, "cost": 0.0, "rate": None}
+        self.status: Dict[str, Any] = {"state": "idle", "model": None, "mode": None, "session_id": None, "cost": 0.0, "rate": None, "speak": True}
         self._by_id: Dict[str, Dict[str, Any]] = {}
         self._blocks: Dict[Any, str] = {}          # (message id, block index) -> item id: ties a streamed block to its final one
         self._final_seen: Dict[str, int] = {}      # message id -> how many of its blocks have arrived whole
@@ -83,9 +83,9 @@ class ChatTranscript:
         return [{"op": "reset", "items": [], "status": dict(self.status)}]
 
     # ---- what we do ----
-    def add_user(self, text: str, images: int = 0) -> List[Dict[str, Any]]:
+    def add_user(self, text: str, images: int = 0, voice: bool = False) -> List[Dict[str, Any]]:
         self.turn_text = ""
-        return [self._put({"id": self._next_id("u"), "kind": "user", "text": text, "images": images}), self._status(state="busy")]
+        return [self._put({"id": self._next_id("u"), "kind": "user", "text": text, "images": images, "voice": voice}), self._status(state="busy")]
 
     def add_notice(self, text: str, level: str = "info") -> List[Dict[str, Any]]:
         return [self._put({"id": self._next_id("n"), "kind": "notice", "text": text, "level": level})]

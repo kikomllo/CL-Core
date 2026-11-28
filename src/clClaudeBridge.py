@@ -11,6 +11,7 @@ sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..' if
 from utils.clLogging import setup_logging
 setup_logging('CLAUDE_BRIDGE')
 from utils.clClaudeSession import ClaudeSessionBase
+from utils.clClaudeSpeech import speakable_text, speech_payload, MAX_SPOKEN_CHARS      # (speakable_text and MAX_SPOKEN_CHARS stay importable from here)
 
 if sys.platform == 'win32':
     # ProactorEventLoop (Windows asyncio default) doesn't support the
@@ -23,33 +24,12 @@ import aiomqtt
 CURRENT_OS = platform.system()
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-MAX_SPOKEN_CHARS = 800
 
 _ANSI_CSI = re.compile(r"\x1b\[[0-9;:?]*[A-Za-z]")
 
 
 def strip_ansi(text: str) -> str:
     return _ANSI_CSI.sub("", text)
-
-
-def speakable_text(raw: str) -> str:
-    """Turns a markdown answer into something worth reading aloud: code, tables
-    and URLs stay on screen, formatting marks are dropped, length is capped."""
-    text = re.sub(r"```.*?```", " ", raw, flags=re.S)
-    had_code = text != raw
-    text = "\n".join(line for line in text.split("\n") if not line.lstrip().startswith("|"))
-    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"https?://\S+", "", text)
-    text = re.sub(r"^\s{0,3}(#{1,6}|[-*+]|\d+\.)\s+", "", text, flags=re.M)
-    text = re.sub(r"[*`~]+", "", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    if not text:
-        return "The details are on screen." if had_code else ""
-    if len(text) > MAX_SPOKEN_CHARS:
-        cut = text[:MAX_SPOKEN_CHARS]
-        end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
-        text = cut[:end + 1] if end > MAX_SPOKEN_CHARS // 2 else cut[:cut.rfind(" ")]
-    return text
 
 
 def _backend_class():
@@ -90,9 +70,9 @@ class ClaudeBridgeService:
         self._last_terminal_screen = ""
         self._last_published_screen = None
         self._last_question = None
-        self._raw_queue = None            # the session's raw output, in order, on its way to jarvis/claude/out (see _raw_pump)
         self._recovering = False
         self._answered = False
+        self._chat_online = False         # the chat service (clClaudeChat.py) is running: it takes the voice questions and speaks the answers
         # Last size the widget asked for (driven by its own resize), so a
         # backend (re)started later comes up matching instead of the 120x40
         # default -- see ClaudeSessionBase.COLS/ROWS.
@@ -160,8 +140,6 @@ class ClaudeBridgeService:
 
     async def _publish_screen(self, screen_text: str, cursor=None, ansi=None):
         payload = {"text": screen_text, "mode": self._screen_mode()}
-        if getattr(self.bridge, "RAW_STREAM", False):
-            payload["raw"] = True            # the dashboard can draw the session itself (jarvis/claude/out) instead of these snapshots
         idle = self._shell_idle()
         if idle is not None:
             payload["idle"] = idle
@@ -191,39 +169,10 @@ class ClaudeBridgeService:
             cwd=REPO_ROOT, on_screen_update=self._on_claude_screen_update, on_stall=self._on_stall,
             cols=self._cols, rows=self._rows,
         )
-        if getattr(self.bridge, "RAW_STREAM", False):
-            self.bridge.on_raw = self._on_claude_raw
         if force_fresh:
             self.bridge.stop()
         self.bridge.start()
         return True
-
-    def _on_claude_raw(self, data: str):
-        """From the bridge's reader thread: the session's output as it printed, queued in order for _raw_pump."""
-        if self.loop and self._raw_queue is not None:
-            self.loop.call_soon_threadsafe(self._raw_queue.put_nowait, data)
-
-    async def _raw_pump(self, client):
-        """Publishes the queued raw output on jarvis/claude/out in order, a burst as one message."""
-        while True:
-            data = await self._raw_queue.get()
-            while not self._raw_queue.empty() and len(data) < 32768:
-                data += self._raw_queue.get_nowait()
-            try:
-                await client.publish("jarvis/claude/out", json.dumps({"d": data}, ensure_ascii=False))
-            except Exception as e:
-                logging.error(f"[CLAUDE BRIDGE] Failed to publish raw output: {e}")
-                return
-
-    async def _attach(self, client):
-        """A terminal window opened: replay what the session printed lately, at the size it printed it, so the screen is rebuilt exactly."""
-        try:
-            self._ensure_pty_started()
-            replay = self.bridge.raw_replay() if getattr(self.bridge, "RAW_STREAM", False) else ""
-            await client.publish("jarvis/claude/out", json.dumps(
-                {"d": replay, "reset": True, "cols": self.bridge.COLS, "rows": self.bridge.ROWS}, ensure_ascii=False))
-        except Exception as e:
-            logging.error(f"[CLAUDE BRIDGE] Could not attach a terminal: {e}")
 
     def _ensure_terminal_started(self) -> bool:
         """Returns True only if a new terminal session was just started."""
@@ -241,10 +190,7 @@ class ClaudeBridgeService:
         """Live resize driven by the widget -- applied to both backends (not
         just the active one) so neither drifts out of sync with the other
         while it's in the background, and remembered for whichever backend
-        gets (re)started next. A session that streams its output has a fixed grid (the dashboard sizes its text to the window, never the
-        grid): Claude draws no input box in a short grid, every resize makes it redraw, and the replay is only valid at one size."""
-        if self.bridge is not None and getattr(self.bridge, "RAW_STREAM", False):
-            return
+        gets (re)started next."""
         self._cols, self._rows = cols, rows
         for bridge in (self.bridge, self.terminal_bridge):
             if bridge and bridge.is_alive():
@@ -307,12 +253,9 @@ class ClaudeBridgeService:
 
     async def _speak_reply(self, raw_text: str):
         self._answered = True
-        spoken = speakable_text(raw_text)
-        if not spoken:
+        payload = speech_payload(raw_text)
+        if not payload:
             return
-        # A trailing question re-opens the mic (daemon's claude_reply context) so the
-        # user can just answer. Deliberately not ignore_silent: silent mode mutes this too.
-        payload = {"text": spoken, "claude_session": True, "request_reply": spoken.endswith("?")}
         try:
             await self.mqtt_client.publish("jarvis/sys/speak", json.dumps(payload))
         except Exception as e:
@@ -336,7 +279,6 @@ class ClaudeBridgeService:
 
         logging.info("[CLAUDE BRIDGE] Online. Connecting to MQTT broker...")
         attempt = 0
-        raw_task = None
         while True:
             try:
                 async with aiomqtt.Client("localhost") as client:
@@ -348,10 +290,7 @@ class ClaudeBridgeService:
 
                     await client.subscribe("jarvis/claude/question")
                     await client.subscribe("jarvis/claude/reply")
-                    await client.subscribe("jarvis/claude/input")        # raw keystrokes from a terminal window (xterm.js), straight to the session
-                    await client.subscribe("jarvis/claude/attach")       # a terminal window opened: replay
-                    self._raw_queue = asyncio.Queue()
-                    raw_task = asyncio.create_task(self._raw_pump(client))
+                    await client.subscribe("jarvis/claude/chat/online")   # retained: the chat service says it is running (and is gone when it is not)
                     # NATIVE_SERVICES lists this module as "Claude Bridge" (clJarvis.py), which is
                     # what EXPECTED_MODULES matches against -- without this, the supervisor's
                     # "ALL SYSTEMS GO" announcement (and jarvis/sys/ecosystem_online, which
@@ -361,16 +300,12 @@ class ClaudeBridgeService:
 
                     async for message in client.messages:
                         topic = message.topic.value
-                        if topic == "jarvis/claude/input":
+                        if topic == "jarvis/claude/chat/online":
                             try:
-                                if self._ensure_pty_started():
-                                    await self._wait_until_ready()
-                                self.bridge.send_raw_keys(message.payload.decode("utf-8", "replace"))
-                            except Exception as e:
-                                logging.error(f"[CLAUDE BRIDGE] Failed to inject terminal input: {e}")
-                            continue
-                        if topic == "jarvis/claude/attach":
-                            await self._attach(client)
+                                self._chat_online = bool(json.loads(message.payload.decode() or "{}").get("online"))
+                            except json.JSONDecodeError:
+                                self._chat_online = False
+                            logging.info(f"[CLAUDE BRIDGE] Chat service {'online: it takes the voice questions' if self._chat_online else 'offline: this session takes them'}.")
                             continue
                         if topic == "jarvis/claude/reply":
                             try:
@@ -393,6 +328,8 @@ class ClaudeBridgeService:
                             text = str(payload.get("text", "")).strip()
                             if not keys and not control_key and not text:
                                 continue
+                            if self._chat_online and text and not keys and not control_key:
+                                continue                      # a question: the chat service answers it (and shows it in the Claude window)
 
                             # "/terminal" and "/claude" are local mode switches, handled here rather
                             # than ever being typed into either session -- the widget's input doubles
@@ -444,8 +381,6 @@ class ClaudeBridgeService:
                                 logging.error(f"[CLAUDE BRIDGE] Failed to inject input: {e}")
 
             except (aiomqtt.MqttError, OSError, ConnectionRefusedError) as e:
-                if raw_task is not None:
-                    raw_task.cancel()
                 delay = min(30, 2 ** attempt)
                 logging.error(f"MQTT Connection Error: {e}. Retrying in {delay}s...")
                 attempt += 1

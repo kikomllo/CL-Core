@@ -37,6 +37,7 @@ Detailed notes live in separate files so they're only loaded when relevant:
 | Claude bridge: backends, config dir, `--continue`, requirements | `docs/context/claude-bridge-core.md` |
 | Claude bridge: first-run auto-answers, speech, stall watchdog, sign-in/`--setup` | `docs/context/claude-bridge-session.md` |
 | Claude widget, `/terminal` ⇄ `/claude`, terminal resize | `docs/context/claude-bridge-widget.md` |
+| The dashboard's Claude window (the chat), `clClaudeChat.py`, voice questions, the CLI's stream-json protocol | `docs/context/claude-chat.md` |
 | SLM training, datasets, benchmarks, model paths (`training/`) | `training/CLAUDE.md` (auto-loads when working under `training/`; read it directly when editing `config/intents.json`) |
 
 **Before editing code in any area above, read its topic file first** — the docs hold constraints that aren't visible from the code alone, and skipping them tends to produce plausible implementations that break later. A change spanning two areas needs both files (bridge work often needs all three bridge files).

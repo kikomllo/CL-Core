@@ -9,7 +9,10 @@ turns them into a list of items (messages, tool calls, permission requests), and
         permission {request_id, allow, always?}   the answer to a tool permission request
         set_mode {mode} / set_model {model}
   jarvis/claude/chat/out  {"ops": [...]} : {"op":"reset","items","status"} (a replay) | {"op":"upsert","item"} | {"op":"status","status"} | {"op":"info","info"}
-  jarvis/claude/chat/reply  {"text": ...}   what Claude said in a turn that was asked by voice (jarvis/claude/question), for speaking
+        set_speak {on}                      read the answers aloud (on by default, like the terminal session was)
+  jarvis/claude/question  {"text": ...}  a question asked by voice (the daemon's "ask claude ..."): answered here and shown in the window
+  jarvis/sys/speak        the end of every turn, as the terminal bridge did it (utils/clClaudeSpeech.py)
+  jarvis/claude/chat/online {"online": bool} (retained, with a last will): tells the terminal bridge to leave the voice questions to this service
 The session starts when a window attaches or a message arrives, in the project folder with the bridge's own CLAUDE_CONFIG_DIR."""
 import json
 import logging
@@ -22,12 +25,34 @@ sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..' if
 from utils.clLogging import setup_logging
 from utils.clChatSession import ChatSession
 from utils.clChatTranscript import ChatTranscript
+from utils.clClaudeSpeech import speech_payload
 
 TOPIC_IN, TOPIC_OUT = "jarvis/claude/chat/in", "jarvis/claude/chat/out"
+TOPIC_QUESTION, TOPIC_ONLINE, TOPIC_SPEAK = "jarvis/claude/question", "jarvis/claude/chat/online", "jarvis/sys/speak"
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 CONFIG_DIR = os.path.join(ROOT, "data", "claude_bridge_config")
 FLUSH_S = 0.03                       # streamed text arrives in tiny pieces: a burst goes out as one message
 MODES = ("default", "acceptEdits", "plan", "bypassPermissions")
+CHAT_PROMPT = (
+    "This session is shown in a chat window, and the host application reads every final answer aloud automatically. Do NOT run the speak/TTS command "
+    "from the project's standing instruction. Keep the final answer short and speakable (plain sentences; no tables or code unless asked); anything long "
+    "belongs in the conversation body or in a file, not in the last message."
+)
+
+
+def write_session_files(config_dir: str):
+    """Per-launch settings and prompt, passed as CLI flags so they only ever apply to this session: the same backstop the terminal bridge has, a
+    PreToolUse hook that refuses the standing "speak a summary" shell command (the host already speaks every answer)."""
+    hook = os.path.join(ROOT, "src", "utils", "clClaudeStopHook.py").replace(chr(92), "/")
+    python = getattr(sys, "_base_executable", sys.executable).replace(chr(92), "/")
+    settings = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": python, "args": [hook, "--block-speak"]}]}]}}
+    settings_path, prompt_path = os.path.join(config_dir, "chat_settings.json"), os.path.join(config_dir, "chat_prompt.txt")
+    os.makedirs(config_dir, exist_ok=True)
+    with open(settings_path, "w", encoding="utf-8") as f:
+        json.dump(settings, f)
+    with open(prompt_path, "w", encoding="utf-8") as f:
+        f.write(CHAT_PROMPT)
+    return ["--settings", settings_path, "--append-system-prompt-file", prompt_path]
 
 
 class ClaudeChatService:
@@ -47,11 +72,17 @@ class ClaudeChatService:
         self._timer: Optional[threading.Timer] = None
         self._lock = threading.RLock()
         self._current = None                       # a token for the running session: events and exits of an older one (a "new conversation") are ignored
-        self.on_turn_end: Optional[Callable[[str, bool], None]] = None
+        self.on_turn_end: Optional[Callable[[str, bool], None]] = self._speak_turn
 
     @staticmethod
     def _default_factory(on_event, on_exit, **options):
-        return ChatSession(on_event, on_exit, cwd=ROOT, config_dir=CONFIG_DIR, **options)
+        return ChatSession(on_event, on_exit, cwd=ROOT, config_dir=CONFIG_DIR, extra_args=write_session_files(CONFIG_DIR), **options)
+
+    def _speak_turn(self, text: str, error: bool) -> None:
+        """The end of a turn: its answer, read aloud (the terminal bridge did this for the session in the Claude window)."""
+        payload = None if error or not self.transcript.status.get("speak", True) else speech_payload(text)
+        if payload:
+            self._publish(TOPIC_SPEAK, json.dumps(payload, ensure_ascii=False))
 
     # ---- the session ----
     def _ensure(self):
@@ -145,10 +176,14 @@ class ClaudeChatService:
 
     # ---- messages from windows ----
     def handle(self, topic: str, payload: str) -> None:
-        if topic != TOPIC_IN:
+        if topic not in (TOPIC_IN, TOPIC_QUESTION):
             return
         try:
             msg = json.loads(payload)
+            if topic == TOPIC_QUESTION:                              # the voice path (the old widget's keys and resizes on this topic are not for this service)
+                if msg.get("keys") or msg.get("control_key") or msg.get("cols") or not str(msg.get("text", "")).strip():
+                    return
+                msg = {"kind": "send", "text": msg["text"], "voice": True}
             kind = msg.get("kind")
             getattr(self, f"_do_{kind}", self._unknown)(msg)
         except Exception as e:
@@ -174,7 +209,7 @@ class ClaudeChatService:
             self._ensure()
             return
         session = self._ensure()
-        self._queue(self.transcript.add_user(text, len(images)))
+        self._queue(self.transcript.add_user(text, len(images), voice=bool(msg.get("voice"))))
         session.send_user(text or "(image)", images)
 
     def _do_interrupt(self, msg) -> None:
@@ -198,6 +233,9 @@ class ClaudeChatService:
         self._queue([{"op": "status", "status": self._with(mode=mode)}])
         if self._session is not None and self._session.alive:
             self._session.set_mode(mode)
+
+    def _do_set_speak(self, msg) -> None:
+        self._queue([{"op": "status", "status": self._with(speak=bool(msg.get("on")))}])
 
     def _do_set_model(self, msg) -> None:
         model = msg.get("model")
@@ -227,12 +265,15 @@ def main() -> None:
 
     def on_connect(c, userdata, flags, reason_code, properties):
         c.subscribe(TOPIC_IN)
+        c.subscribe(TOPIC_QUESTION)
+        c.publish(TOPIC_ONLINE, json.dumps({"online": True}), qos=1, retain=True)
         c.publish("jarvis/sys/module_ready", json.dumps({"module": "claude chat"}), qos=1)
         logging.info("[CLAUDE CHAT] ready.")
 
     def on_message(c, userdata, msg):
         service.handle(msg.topic, msg.payload.decode("utf-8", "replace"))
 
+    client.will_set(TOPIC_ONLINE, json.dumps({"online": False}), qos=1, retain=True)      # gone: the terminal bridge takes the voice questions again
     client.on_connect, client.on_message = on_connect, on_message
     client.connect("localhost", 1883, 60)
     try:
@@ -240,6 +281,7 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        client.publish(TOPIC_ONLINE, json.dumps({"online": False}), qos=1, retain=True)
         service.close()
 
 

@@ -262,3 +262,55 @@ class TestSession:
         s = ChatSession(lambda e: None, lambda c: None, cwd=".", config_dir="c", spawn=lambda a, c, e: FakeProc(), binary="claude")
         with pytest.raises(RuntimeError):
             s.send_user("hi")
+
+
+class TestVoice:
+    """A question asked by voice is answered here, shown in the window, and every answer is read aloud (as the terminal session's was)."""
+
+    def ask(self, svc, **payload):
+        svc.handle("jarvis/claude/question", json.dumps(payload))
+        svc.flush()
+
+    def test_a_question_from_the_daemon_is_sent_and_marked_as_spoken(self, svc):
+        self.ask(svc, text="what time is it")
+        assert svc.sessions[0].sent == [("what time is it", [])]
+        assert svc.transcript.items[0]["voice"] is True
+
+    def test_the_old_widgets_keys_and_resizes_on_that_topic_are_not_ours(self, svc):
+        self.ask(svc, keys="abc")
+        self.ask(svc, control_key="ENTER")
+        self.ask(svc, cols=100, rows=30)
+        self.ask(svc, text="   ")
+        assert svc.sessions == []
+
+    def test_the_answer_of_a_turn_is_read_aloud(self, svc):
+        say(svc, kind="send", text="q")
+        s = svc.sessions[0]
+        s.on_event({"type": "assistant", "message": {"id": "m", "content": [{"type": "text", "text": "It is **noon**. Want more?"}]}})
+        s.on_event({"type": "result", "subtype": "success", "is_error": False})
+        speech = [m for t, m in svc.sent if t == "jarvis/sys/speak"]
+        assert speech == [{"text": "It is noon. Want more?", "claude_session": True, "request_reply": True}]
+
+    def test_muting_it_keeps_the_chat_silent(self, svc):
+        say(svc, kind="set_speak", on=False)
+        say(svc, kind="send", text="q")
+        s = svc.sessions[0]
+        s.on_event({"type": "assistant", "message": {"id": "m", "content": [{"type": "text", "text": "answer"}]}})
+        s.on_event({"type": "result", "subtype": "success", "is_error": False})
+        assert [m for t, m in svc.sent if t == "jarvis/sys/speak"] == []
+        assert svc.transcript.status["speak"] is False
+
+    def test_a_failed_turn_is_not_read_aloud(self, svc):
+        say(svc, kind="send", text="q")
+        s = svc.sessions[0]
+        s.on_event({"type": "assistant", "message": {"id": "m", "content": [{"type": "text", "text": "partial"}]}})
+        s.on_event({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "boom"})
+        assert [m for t, m in svc.sent if t == "jarvis/sys/speak"] == []
+
+    def test_the_session_has_the_voice_prompt_and_the_speak_blocker(self, tmp_path):
+        import clClaudeChat
+        args = clClaudeChat.write_session_files(str(tmp_path))
+        assert args[0] == "--settings" and args[2] == "--append-system-prompt-file"
+        settings = json.loads(open(args[1], encoding="utf-8").read())
+        assert settings["hooks"]["PreToolUse"][0]["hooks"][0]["args"][-1] == "--block-speak"
+        assert "reads every final answer aloud" in open(args[3], encoding="utf-8").read()

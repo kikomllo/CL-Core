@@ -1,0 +1,55 @@
+# Claude chat (the dashboard's Claude window)
+
+The Claude window is a **chat**, not a terminal: `src/clClaudeChat.py` keeps Claude Code running in its headless streaming mode and publishes the
+conversation as items on MQTT; `web/js/claude-chat.js` draws them (messages, tool cards, permission buttons, slash menu, model / mode / voice chips,
+pasted images). Nothing depends on a terminal grid, so the window can be any size and any zoom. The `>_` button (or `/terminal`) still switches to a
+real shell terminal (`console.js`, `clConsole.py`, see `claude-bridge-widget.md`). Why not embed the real TUI: Claude draws no input box in a grid
+under ~38 rows, every resize makes it redraw, and **on a ConPTY a grow is not followed by a redraw** (measured: after a resize to 150 columns the
+main screen kept its 120-column dividers; only a shrink redraws), so a window-shaped terminal can never be reliable.
+
+## The CLI protocol (measured against claude 2.1.332, 2026-11-28)
+`claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio`
+(`utils/clChatSession.py`). Lines of JSON, no terminal.
+- In: `{"type":"user","message":{"role":"user","content":[{type:"text"|"image",...}]}}`. Control requests `{"type":"control_request","request_id","request":{"subtype":...}}`:
+  `initialize` (answers with `commands`, `models`, `account`, `current_permission_mode`), `interrupt`, `set_permission_mode {mode}`, `set_model {model}`.
+- Out: `system init` (only comes **with the first message**, not at start: which is why `initialize` is sent at once), `system status`, `stream_event`
+  (message_start / content_block_start|delta|stop: text, thinking and tool-input deltas), `assistant` (a whole block each, same message id as its stream),
+  `user` (tool results; `[Request interrupted by user]`), `control_request` `can_use_tool` (a permission request: answer with a `control_response`
+  `{behavior: allow, updatedInput, updatedPermissions?}` or `{behavior: deny, message}`), `rate_limit_event`, `result`.
+- `--permission-prompts host` alone does **not** produce permission requests (they are denied); `--permission-prompt-tool stdio` does.
+- The CLI loads the project's CLAUDE.md like any session; the service runs it with the bridge's own `CLAUDE_CONFIG_DIR` (`data/claude_bridge_config`), a clean
+  env (no `CLAUDE_CODE_*`), `--settings chat_settings.json` (a PreToolUse hook that blocks the standing "speak a summary" command, as the terminal bridge's)
+  and `--append-system-prompt-file chat_prompt.txt` (the host reads answers aloud; keep them short and speakable).
+
+## Pieces
+| File | What |
+|---|---|
+| `src/utils/clChatSession.py` | the `claude` process: lines in / out, control requests, permission answers. No meaning, no MQTT. |
+| `src/utils/clChatTranscript.py` | events -> items (`user`, `assistant`, `thinking`, `tool`, `permission`, `notice`) and the ops that change them (`upsert`, `status`, `reset`, `turn_end`). Pure. |
+| `src/clClaudeChat.py` | the service: topics, the session, a 30 ms coalescing publisher, replay on attach. Supervised as "Claude Chat" (`modules.json`). |
+| `src/utils/clClaudeSpeech.py` | `speakable_text` / `speech_payload`, shared with the terminal bridge. |
+| `web/js/markdown.js` | small safe Markdown (escape first; links http/https/mailto only). Pure. |
+| `web/js/chat-model.js` | applying ops, slash matches, tool previews, permission-button labels. Pure. |
+| `web/js/claude-chat.js`, `web/css/27-claude-chat.css` | the view. All sizes in the dashboard unit, so zoom and resize just work; `.cc-body` is an elastic region for the window's minimum size. |
+| `web/js/claude.js` | the window: chat <-> shell switch, the state chip in the title bar. |
+
+## Topics
+- `jarvis/claude/chat/in` JSON `{kind}`: `attach`, `send {text, images?}` (`/clear` and `/new` start a fresh conversation), `interrupt`, `permission {request_id, allow, always?}`,
+  `set_mode {mode}`, `set_model {model}`, `set_speak {on}`.
+- `jarvis/claude/chat/out` `{ops:[...]}`: `reset {items,status}` (a replay, on attach), `upsert {item}`, `status`, `info {commands, models, account}`. In `NO_REPLAY` of `clWebUI.py`.
+- `jarvis/claude/question` `{text}`: **voice** ("ask claude ..."): answered here, shown in the window as "by voice"; keys / control_key / cols payloads (the old Qt widget) are ignored.
+- `jarvis/sys/speak`: the end of every turn is read aloud (Voice chip toggles it; on by default, like the terminal session was). A trailing "?" re-opens the mic.
+- `jarvis/claude/chat/online` (retained, last will): while it is true the terminal bridge (`clClaudeBridge.py`) ignores voice questions, so nothing is asked twice; if the chat
+  service is off, the terminal bridge answers as before.
+
+## Behaviour worth knowing
+- A new session starts fresh each time the service starts (no `--continue`: the CLI replays no history in this mode, so the window would be empty while Claude remembered).
+- Permission mode starts at the CLI's own (`default`: it asks before edits); the chip cycles Ask / Auto-edit / Plan with Shift+Tab (never into bypass).
+- Events and exits of an older session (after "/new") are ignored via a token, so a late exit is not shown as a crash.
+- Links never navigate the dashboard: `claude-chat.js` calls `openExternal` (shell IPC `shell:open-external`, http/https only).
+- The terminal bridge's PTY session still starts at boot (it is the fallback and the Qt widget's); not starting it while the chat is online is a to-do.
+
+## Tests
+`tests/test_clChatTranscript.py` (recorded events), `tests/test_clClaudeChat.py` (service with a fake session, the process wrapper with a fake process, voice),
+`tests/test_webChat.py` (markdown and model under node, wiring). Live check: `JARVIS_SHELL_TEST=1 ... JARVIS_SHELL_EVAL=<js that clicks the Claude pill, types, waits>`
+(a hidden window only paints after a wait: interact in `JARVIS_SHELL_EVAL`, then `JARVIS_SHELL_WAIT=3000` before the screenshot).
