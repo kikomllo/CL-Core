@@ -241,7 +241,10 @@ class ClaudeBridgeService:
         """Live resize driven by the widget -- applied to both backends (not
         just the active one) so neither drifts out of sync with the other
         while it's in the background, and remembered for whichever backend
-        gets (re)started next."""
+        gets (re)started next. A session that streams its output has a fixed grid (the dashboard sizes its text to the window, never the
+        grid): Claude draws no input box in a short grid, every resize makes it redraw, and the replay is only valid at one size."""
+        if self.bridge is not None and getattr(self.bridge, "RAW_STREAM", False):
+            return
         self._cols, self._rows = cols, rows
         for bridge in (self.bridge, self.terminal_bridge):
             if bridge and bridge.is_alive():

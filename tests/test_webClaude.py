@@ -178,7 +178,7 @@ class TestActivityAndCells:
 
 
 class TestNeverScrollsSideways:
-    """The terminal's columns follow the window and a horizontal scrollbar is impossible (web/js/claude.js, web/style.css)."""
+    """The terminal's columns follow the window and a horizontal scrollbar is impossible (web/js/claude-mirror.js, web/style.css)."""
 
     def _read(self, *parts):
         with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
@@ -190,10 +190,10 @@ class TestNeverScrollsSideways:
         assert "overflow-x: hidden" in rule and "overflow-y: auto" in rule
 
     def test_the_window_sends_the_grid_that_fits_it(self):
-        js = self._read("web", "js", "claude.js")
+        js = self._read("web", "js", "claude-mirror.js")
         assert 'bridge.act("claude.resize", g)' in js and "gridFor(w, hh, cell.w, cell.h, MIN_ROWS, MIN_COLS)" in js
 
     def test_the_column_floor_is_below_the_windows_smallest_width(self):
         # the smallest Claude window is fit to its terminal floor (ui.js ELASTIC: 350 px minus the screen's padding, ~42 columns at 7.5 px a cell): a column floor above that would overflow it
-        js = self._read("web", "js", "claude.js")
+        js = self._read("web", "js", "claude-mirror.js")
         assert int(re.search(r"MIN_COLS = (\d+)", js).group(1)) <= 44

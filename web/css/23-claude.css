@@ -24,6 +24,11 @@
   box-shadow: inset 0 0 calc(34 * var(--u)) rgba(0,0,0,.65); }
 .cl-term:focus-within { border-color: var(--border-focus); box-shadow: inset 0 0 calc(34 * var(--u)) rgba(0,0,0,.65), 0 0 calc(10 * var(--u)) rgba(255,150,0,.22); }
 .cl-term .xterm { height: 100%; }
+/* the Claude session: a fixed grid, its text sized to the window (console.js), centred; a window too small for the zoom scrolls */
+.cl-term.fixed { display: flex; overflow: auto; }
+.cl-term.fixed .cl-grid { margin: auto; flex: none; }
+.cl-term.fixed .xterm { height: auto; }
+.cl-wait { flex: 1; align-self: center; text-align: center; color: var(--text-dim); font-size: calc(12 * var(--u)); letter-spacing: .04em; }
 .cl-term .xterm-viewport { background: transparent !important; }      /* its scrollbar is the dashboard's own (07-scrollbars.css) */
 /* title bar: a state chip after the title, a pulse while the session is working */
 .cl-chip { display: inline-flex; align-items: center; gap: calc(6 * var(--u)); margin-left: calc(10 * var(--u)); padding: 0 calc(9 * var(--u)); height: calc(16 * var(--u)); vertical-align: middle;

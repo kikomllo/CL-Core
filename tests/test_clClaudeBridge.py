@@ -84,7 +84,7 @@ class TestResize:
     the 120x40 default."""
 
     def test_resize_applies_to_both_alive_backends(self, service):
-        claude_bridge = MagicMock()
+        claude_bridge = MagicMock(RAW_STREAM=False)      # a backend with no raw stream: tmux
         claude_bridge.is_alive.return_value = True
         terminal_bridge = MagicMock()
         terminal_bridge.is_alive.return_value = True
@@ -97,7 +97,7 @@ class TestResize:
         terminal_bridge.resize.assert_called_once_with(100, 30)
 
     def test_resize_skips_a_dead_or_unset_backend(self, service):
-        claude_bridge = MagicMock()
+        claude_bridge = MagicMock(RAW_STREAM=False)      # a backend with no raw stream: tmux
         claude_bridge.is_alive.return_value = False
         service.bridge = claude_bridge
         service.terminal_bridge = None
@@ -123,7 +123,7 @@ class TestResize:
         assert backend_cls.call_args.kwargs["rows"] == 30
 
     def test_resize_error_on_one_backend_does_not_block_the_other(self, service):
-        claude_bridge = MagicMock()
+        claude_bridge = MagicMock(RAW_STREAM=False)      # a backend with no raw stream: tmux
         claude_bridge.is_alive.return_value = True
         claude_bridge.resize.side_effect = RuntimeError("boom")
         terminal_bridge = MagicMock()
@@ -981,3 +981,12 @@ class TestStallDump:
         assert "line one\nline two" in dump
         assert "line two" not in caplog.text
         assert "what time is it" in caplog.text
+
+
+class TestResizeOfAStreamedSession:
+    def test_a_session_with_a_raw_stream_has_a_fixed_grid_and_ignores_a_resize(self, service):
+        service.bridge = MagicMock(RAW_STREAM=True)
+        service.bridge.is_alive.return_value = True
+        service._resize(100, 30)
+        service.bridge.resize.assert_not_called()
+        assert (service._cols, service._rows) == (120, 40)
