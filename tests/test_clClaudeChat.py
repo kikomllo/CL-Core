@@ -63,7 +63,8 @@ class TestAttach:
         assert svc.sessions[0].controls[0][0] == "initialize"           # the slash commands, the models and the account are asked for at once
         ops = last_ops(svc)
         assert ops[0]["op"] == "reset" and ops[0]["sid"] == "s1" and ops[0]["items"] == []
-        assert [o["op"] for o in ops[1:]] == ["sessions", "info", "settings"] and ops[1]["list"] == [{"id": "s1", "title": "New session"}] and ops[1]["selected"] == "s1" and ops[3]["speak"] == "auto"
+        assert [o["op"] for o in ops[1:]] == ["sessions", "info"] and ops[1]["list"] == [{"id": "s1", "title": "New session"}] and ops[1]["selected"] == "s1"
+        assert ops[0]["status"]["speak"] == "auto"
 
     def test_the_info_from_the_cli_reaches_the_window(self, svc):
         say(svc, kind="attach")
@@ -302,19 +303,19 @@ class TestVoice:
 
     def test_a_typed_message_is_answered_in_silence_by_default(self, svc):
         say(svc, kind="send", text="what time is it")
-        assert svc.speak == "auto"
+        assert svc.transcript.status["speak"] == "auto"
         assert self.answer(svc) == []
 
     def test_all_reads_the_typed_ones_aloud_too(self, svc):
         say(svc, kind="set_speak", mode="all")
         say(svc, kind="send", text="what time is it")
-        assert svc.speak == "all" and len(self.answer(svc)) == 1
+        assert svc.transcript.status["speak"] == "all" and len(self.answer(svc)) == 1
 
     def test_the_old_form_of_the_message_still_works_and_nonsense_is_ignored(self, svc):
         say(svc, kind="set_speak", on=True)
-        assert svc.speak == "all"
+        assert svc.transcript.status["speak"] == "all"
         say(svc, kind="set_speak", mode="off")
-        assert svc.speak == "all"                    # there is no off: a voice question must be answered
+        assert svc.transcript.status["speak"] == "all"                    # there is no off: a voice question must be answered
 
     def test_a_failed_turn_is_not_read_aloud(self, svc):
         self.ask(svc, text="what time is it")
@@ -503,3 +504,180 @@ class TestSessions:
         status = svc.convs[s2].transcript.status
         assert status["model"] == "claude-sonnet-5-5" and status["mode"] == "default"
         assert svc.convs[s2].model == "claude-sonnet-5-5"
+
+
+# ---- the sessions survive a restart ----
+def write_transcript(config_dir, cli_id, records):
+    folder = os.path.join(config_dir, "projects", "C--proj")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, f"{cli_id}.jsonl"), "w", encoding="utf-8") as f:
+        for r in records:
+            f.write(json.dumps(r) + "\n")
+
+
+CONVERSATION = [
+    {"type": "mode", "mode": "default", "sessionId": "x"},
+    {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "list the modules"}]}},
+    {"type": "assistant", "message": {"id": "m1", "content": [{"type": "text", "text": "Reading.\n\n[say] Looking."}]}},
+    {"type": "assistant", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}},
+    {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "a\nb"}]}},
+    {"type": "user", "isMeta": True, "message": {"role": "user", "content": "<local-command-caveat>x</local-command-caveat>"}},
+    {"type": "assistant", "message": {"id": "m2", "content": [{"type": "text", "text": "There are two."}]}},
+    {"type": "cost-state", "totalCostUSD": 0.25},
+]
+
+
+class Restart:
+    """A service on a state file and a config dir that outlive it, as on disk."""
+
+    def __init__(self, tmp_path):
+        self.state, self.config = str(tmp_path / "sessions.json"), str(tmp_path / "config")
+        self.sent, self.sessions = [], []
+
+    def start(self):
+        def factory(on_event, on_exit, **options):
+            s = FakeSession(on_event, on_exit, **options)
+            self.sessions.append(s)
+            return s
+        return ClaudeChatService(lambda topic, payload, retain=False: self.sent.append((topic, json.loads(payload))), factory, flush_s=0, state_path=self.state, config_dir=self.config)
+
+
+@pytest.fixture
+def restart(tmp_path):
+    return Restart(tmp_path)
+
+
+def learn(svc, sid, cli_id):
+    """The CLI says which of its sessions this conversation is (its init event)."""
+    svc.convs[sid].session.on_event({"type": "system", "subtype": "init", "session_id": cli_id, "model": "claude-sonnet-5-5", "permissionMode": "default"})
+
+
+class TestRestart:
+    def test_a_conversation_comes_back_with_its_history_and_is_resumed(self, restart):
+        write_transcript(restart.config, "cli-1", CONVERSATION)
+        first = restart.start()
+        say(first, kind="send", sid="s1", text="list the modules")
+        learn(first, "s1", "cli-1")
+        again = restart.start()
+        assert again.order == ["s1"] and again.convs["s1"].title == "list the modules" and again.convs["s1"].cli_session == "cli-1"
+        kinds = [(i["kind"], i.get("text") or i.get("summary")) for i in again.convs["s1"].transcript.items]
+        assert kinds == [("user", "list the modules"), ("assistant", "Reading."), ("tool", "ls"), ("assistant", "There are two.")]
+        tool = again.convs["s1"].transcript.items[2]
+        assert tool["status"] == "done" and tool["result"] == "a\nb"
+        say(again, kind="attach")
+        assert restart.sessions[-1].options["resume"] == "cli-1"               # Claude remembers it too
+
+    def test_the_voice_marker_and_local_command_noise_are_not_shown(self, restart):
+        write_transcript(restart.config, "cli-1", CONVERSATION)
+        first = restart.start()
+        say(first, kind="send", sid="s1", text="x")
+        learn(first, "s1", "cli-1")
+        shown = " ".join(str(i.get("text")) for i in restart.start().convs["s1"].transcript.items)
+        assert "[say]" not in shown and "local-command" not in shown
+
+    def test_every_tab_keeps_its_model_edit_setting_and_voice_flag(self, restart):
+        write_transcript(restart.config, "cli-1", CONVERSATION)
+        write_transcript(restart.config, "cli-2", CONVERSATION[:3])
+        first = restart.start()
+        say(first, kind="send", sid="s1", text="a")
+        learn(first, "s1", "cli-1")
+        say(first, kind="set_model", sid="s1", model="opus")
+        say(first, kind="set_mode", sid="s1", mode="plan")
+        say(first, kind="set_speak", sid="s1", mode="all")
+        say(first, kind="new", nonce="n")
+        say(first, kind="send", sid="s2", text="b")
+        learn(first, "s2", "cli-2")
+        say(first, kind="set_model", sid="s2", model="haiku")
+        say(first, kind="set_mode", sid="s2", mode="acceptEdits")
+        say(first, kind="set_speak", sid="s2", mode="auto")
+        again = restart.start()
+        got = {s: (again.convs[s].model, again.convs[s].mode, again.convs[s].speak) for s in again.order}
+        assert got == {"s1": ("opus", "plan", "all"), "s2": ("haiku", "acceptEdits", "auto")}
+        status = again.convs["s1"].transcript.status
+        assert (status["model"], status["mode"], status["speak"]) == ("opus", "plan", "all")              # and the window is shown them
+        say(again, kind="select", sid="s1")
+        say(again, kind="send", sid="s1", text="more")
+        assert restart.sessions[-1].options["model"] == "opus" and restart.sessions[-1].options["mode"] == "plan"
+
+    def test_an_empty_tab_is_kept_too_with_its_settings(self, restart):
+        first = restart.start()
+        say(first, kind="set_speak", sid="s1", mode="all")
+        say(first, kind="new", nonce="n")
+        again = restart.start()
+        assert again.order == ["s1", "s2"] and again.convs["s1"].speak == "all" and again.convs["s1"].cli_session is None
+
+    def test_the_voice_setting_is_per_tab_and_decides_whether_a_typed_answer_is_spoken(self, restart):
+        svc = restart.start()
+        say(svc, kind="set_speak", sid="s1", mode="all")
+        s2 = new(svc)
+        svc.convs[s2].speak = "auto"
+        for sid, spoken in (("s1", 1), (s2, 0)):
+            say(svc, kind="send", sid=sid, text="hi")
+            session = svc.convs[sid].session
+            session.on_event({"type": "assistant", "message": {"id": "m" + sid, "content": [{"type": "text", "text": "ok"}]}})
+            session.on_event({"type": "result", "subtype": "success"})
+        said = [m for t, m in restart.sent if t == "jarvis/sys/speak"]
+        assert len(said) == 1
+
+    def test_the_selected_tab_and_the_names_survive(self, restart):
+        write_transcript(restart.config, "cli-1", CONVERSATION)
+        first = restart.start()
+        say(first, kind="send", sid="s1", text="a")
+        learn(first, "s1", "cli-1")
+        say(first, kind="rename", sid="s1", title="Modules")
+        s2 = new(first)
+        say(first, kind="select", sid=s2)
+        again = restart.start()
+        assert again.convs["s1"].title == "Modules" and again.selected == s2 and again._next == 3
+
+    def test_a_closed_tab_does_not_come_back(self, restart):
+        first = restart.start()
+        s2 = new(first)
+        say(first, kind="close", sid="s1")
+        assert restart.start().order == [s2]
+
+    def test_a_cleared_session_starts_over_and_keeps_its_settings(self, restart):
+        write_transcript(restart.config, "cli-1", CONVERSATION)
+        first = restart.start()
+        say(first, kind="set_mode", sid="s1", mode="plan")
+        say(first, kind="send", sid="s1", text="a")
+        learn(first, "s1", "cli-1")
+        say(first, kind="send", sid="s1", text="/clear")
+        assert first.convs["s1"].cli_session is None and first.convs["s1"].transcript.status["mode"] == "plan"
+        assert restart.sessions[-1].options.get("resume") is None
+        assert restart.start().convs["s1"].cli_session is None
+
+    def test_a_conversation_whose_transcript_is_gone_comes_back_as_an_empty_tab(self, restart):
+        first = restart.start()
+        say(first, kind="send", sid="s1", text="a")
+        learn(first, "s1", "cli-gone")
+        again = restart.start()
+        assert again.convs["s1"].transcript.items == [] and again.convs["s1"].cli_session is None and again.convs["s1"].title == "a"
+
+    def test_a_resume_the_cli_refuses_is_dropped_so_the_next_message_starts_a_new_conversation(self, restart):
+        write_transcript(restart.config, "cli-1", CONVERSATION)
+        first = restart.start()
+        say(first, kind="send", sid="s1", text="a")
+        learn(first, "s1", "cli-1")
+        again = restart.start()
+        say(again, kind="attach")
+        for _ in range(2):                                                     # it ends without a word, twice
+            again.convs["s1"].session.on_exit(1)
+            say(again, kind="send", sid="s1", text="x")
+        assert again.convs["s1"].cli_session is None
+        assert restart.sessions[-1].options.get("resume") is None
+
+    def test_a_broken_state_file_is_just_a_fresh_start(self, restart):
+        os.makedirs(os.path.dirname(restart.state), exist_ok=True)
+        with open(restart.state, "w") as f:
+            f.write("{not json")
+        assert restart.start().order == ["s1"]
+
+
+class TestResumeArguments:
+    def test_the_process_is_asked_to_resume_by_id(self):
+        args = build_args("claude", resume="abc-123")
+        assert args[args.index("--resume") + 1] == "abc-123" and "--continue" not in args
+
+    def test_without_an_id_there_is_no_resume(self):
+        assert "--resume" not in build_args("claude")

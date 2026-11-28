@@ -33,7 +33,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
   const sessions = new Map();                                       // id -> a session: its conversation and the view of it
   const gone = new Set();                                           // ids that were closed: nothing more is drawn for them
   let order = [], S = null;                                         // the ids in tab order; the session on screen
-  let info = { commands: [], models: [] }, speak = "auto";          // what every session shares: the CLI's commands and models, and the Voice chip
+  let info = { commands: [], models: [] };                          // what every session shares: the CLI's commands and models
   let heard = false, slashAt = 0, slashQuery = "", pinned = false, auto = false, panelQueued = false, renaming = false, pendingNonce = null, lastSig = "", style = readStyle();
 
   // ---------------------------------------------------------------- structure
@@ -48,7 +48,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
   const modeChip = h("button", { class: "cc-chip", type: "button", title: "Permissions: how much Claude asks before acting (Shift+Tab)", onclick: () => setMode(nextMode(S.store.status.mode)) });
   const modelChip = h("button", { class: "cc-chip", type: "button", title: "Model", onclick: () => togglePop() });
   const pop = h("div", { class: "cc-pop", role: "menu", hidden: true });
-  const speakChip = h("button", { class: "cc-chip", type: "button", title: "Voice questions are always answered aloud. Auto: typed messages are answered in silence. All: typed ones are read aloud too.", onclick: () => bridge.pub(TOPIC_IN, { kind: "set_speak", mode: speak === "all" ? "auto" : "all" }) });
+  const speakChip = h("button", { class: "cc-chip", type: "button", title: "Voice questions are always answered aloud. Auto: typed messages are answered in silence. All: typed ones are read aloud too.", onclick: () => pub("set_speak", { mode: S.store.status.speak === "all" ? "auto" : "all" }) });
   const usage = h("span", { class: "cc-usage" });
   const meta = h("div", { class: "cc-meta" }, modeChip, h("span", { class: "cc-modelwrap" }, modelChip, pop), speakChip, h("span", { class: "cc-spacer" }), usage);
   const dock = h("div", { class: "cc-dock" }, slash, atts, h("div", { class: "cc-compose" }, input, sendBtn), meta);
@@ -369,7 +369,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
     modeChip.textContent = modeLabel(st.mode);
     modeChip.dataset.mode = st.mode || "";
     modelChip.textContent = `${prettyModel(st.model) || "Model"} ▾`;
-    speakChip.textContent = speak === "all" ? "Voice: all" : "Voice: auto";
+    speakChip.textContent = st.speak === "all" ? "Voice: all" : "Voice: auto";
     const rate = ratePercent(st.rate), cost = formatCost(st.cost);
     usage.textContent = [rate != null ? `${rate}% of the 5h limit` : "", cost].filter(Boolean).join(" · ");
     schedulePanel();
@@ -393,7 +393,6 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
     for (const op of m.ops) {
       if (op.op === "sessions") onSessions(op);
       else if (op.op === "info") { info = { commands: [], models: [], ...op.info }; paintSlash(); }
-      else if (op.op === "settings") { speak = op.speak === "all" ? "all" : "auto"; paintStatus(); }
       else if (op.sid && !gone.has(op.sid)) {
         const s = session(op.sid), wasBusy = isBusy(s.store.status);
         for (const c of applyOps(s.store, [op])) {

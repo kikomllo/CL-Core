@@ -11,14 +11,17 @@ turns them into a list of items (messages, tool calls, permission requests), and
         interrupt                           stop the turn (Esc)
         permission {request_id, allow, always?}   the answer to a tool permission request
         set_mode {mode} / set_model {model}
-        set_speak {mode}                    for every session: "auto" (default): a question asked by voice is answered aloud, a typed one is not; "all": typed too
+        set_speak {mode}                    this session's Voice setting: "auto" (default): a question asked by voice is answered aloud, a typed one is not; "all": typed too
   jarvis/claude/chat/out  {"ops": [...]}, the ops of a session carry its "sid":
         {"op":"reset","sid","items","status"} (a replay) | {"op":"upsert","sid","item"} | {"op":"status","sid","status"}
-        {"op":"sessions","list":[{"id","title"}],"selected"?,"created"?,"nonce"?,"closed"?} | {"op":"info","info"} | {"op":"settings","speak"}
+        {"op":"sessions","list":[{"id","title"}],"selected"?,"created"?,"nonce"?,"closed"?} | {"op":"info","info"}   (a session's status holds its model, permission mode and voice setting)
   jarvis/claude/question  {"text": ...}  a question asked by voice (the daemon's "ask claude ..."): answered in the selected session, shown in the window
   jarvis/sys/speak        the end of a turn: a summary, read aloud (utils/clClaudeSpeech.py)
   jarvis/claude/chat/online {"online": bool} (retained, with a last will): tells the terminal bridge to leave the voice questions to this service
-A session's process starts when a window attaches (the selected one) or a message arrives, in the project folder with the bridge's own CLAUDE_CONFIG_DIR."""
+A session's process starts when a window attaches (the selected one) or a message arrives, in the project folder with the bridge's own CLAUDE_CONFIG_DIR.
+The sessions survive a restart of the service (data/claude_chat_sessions.json: which tabs there are, their names, the model, permission mode and voice setting of each,
+and the CLI's id of each conversation): the process is started
+with `--resume <id>` so Claude remembers, and the window's history is read back from the CLI's own transcript (utils/clChatHistory.py)."""
 import json
 import logging
 import os
@@ -29,6 +32,7 @@ from typing import Any, Callable, Dict, List, Optional
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..' if 'src' in __file__ else 'src'))
 from utils.clLogging import setup_logging
 from utils.clChatSession import ChatSession
+from utils.clChatHistory import load as load_history, find_transcript
 from utils.clChatTranscript import ChatTranscript
 from utils.clClaudeSpeech import summary_payload
 
@@ -36,6 +40,7 @@ TOPIC_IN, TOPIC_OUT = "jarvis/claude/chat/in", "jarvis/claude/chat/out"
 TOPIC_QUESTION, TOPIC_ONLINE, TOPIC_SPEAK = "jarvis/claude/question", "jarvis/claude/chat/online", "jarvis/sys/speak"
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 CONFIG_DIR = os.path.join(ROOT, "data", "claude_bridge_config")
+STATE_PATH = os.path.join(ROOT, "data", "claude_chat_sessions.json")
 FLUSH_S = 0.03                       # streamed text arrives in tiny pieces: a burst goes out as one message
 MODES = ("default", "acceptEdits", "plan", "bypassPermissions")
 DEFAULT_TITLE = "New session"
@@ -74,6 +79,12 @@ class Conversation:
         self.init_request: Optional[str] = None
         self.model: Optional[str] = None
         self.mode: Optional[str] = None
+        self.cli_session: Optional[str] = None    # the CLI's id for this conversation: what `--resume` takes, and what is kept across a restart
+        self.speak = "auto"                       # this tab's Voice setting
+        self.resume_failures = 0
+        self.known: tuple = ()                    # (CLI session id, model, mode) as last saved
+        self.resumed = False                      # its process was started to carry on an earlier conversation ...
+        self.got_event = False                    # ... and has not said anything yet (if it ends now, the conversation could not be resumed)
 
     def with_status(self, **fields) -> Dict[str, Any]:
         self.transcript.status.update(fields)
@@ -83,23 +94,26 @@ class Conversation:
 class ClaudeChatService:
     """`publish(topic, payload, retain=False)` sends an MQTT message; `session_factory(on_event, on_exit, **options)` makes a process (tests give a fake)."""
 
-    def __init__(self, publish: Callable[..., None], session_factory: Optional[Callable[..., Any]] = None, flush_s: float = FLUSH_S):
+    def __init__(self, publish: Callable[..., None], session_factory: Optional[Callable[..., Any]] = None, flush_s: float = FLUSH_S,
+                 state_path: Optional[str] = None, config_dir: str = CONFIG_DIR):
+        """`state_path`: where the sessions are kept across restarts (None: they are not). `config_dir`: where the CLI keeps its transcripts."""
         self._publish = publish
+        self._state_path, self._config_dir = state_path, config_dir
         self._factory = session_factory or self._default_factory
         self._flush_s = flush_s
         self.convs: Dict[str, Conversation] = {}
         self.order: List[str] = []
         self.selected: Optional[str] = None       # where a voice question goes: the session the user last looked at
         self.info: Dict[str, Any] = {}
-        self.speak = "auto"
-        self._defaults: Dict[str, Optional[str]] = {"model": None, "mode": None}      # what a new session starts with: the last choice made anywhere
+        self._defaults: Dict[str, Optional[str]] = {"model": None, "mode": None, "speak": "auto"}      # what a new session starts with: the last choice made anywhere
         self._info_asked = False
         self._next = 1
         self._pending: List[Dict[str, Any]] = []
         self._timer: Optional[threading.Timer] = None
         self._lock = threading.RLock()
         self.on_turn_end: Optional[Callable[..., None]] = self._speak_turn
-        self._create()
+        if not self._restore():
+            self._create()
 
     @staticmethod
     def _default_factory(on_event, on_exit, **options):
@@ -111,17 +125,64 @@ class ClaudeChatService:
         return self._conv(None).transcript
 
     # ---- sessions ----
-    def _create(self, title: str = DEFAULT_TITLE) -> Conversation:
+    def _create(self, title: str = DEFAULT_TITLE, sid: Optional[str] = None) -> Conversation:
         with self._lock:
-            conv = Conversation(f"s{self._next}", title)
+            conv = Conversation(sid or f"s{self._next}", title)
             self._next += 1
-            conv.model, conv.mode = self._defaults["model"], self._defaults["mode"]
-            conv.transcript.status.update({k: v for k, v in (("model", conv.model), ("mode", conv.mode)) if v})      # it shows what it will start with
+            conv.model, conv.mode, conv.speak = self._defaults["model"], self._defaults["mode"], self._defaults["speak"]
+            self._show_settings(conv)
             self.convs[conv.sid] = conv
             self.order.append(conv.sid)
             if self.selected is None:
                 self.selected = conv.sid
             return conv
+
+    @staticmethod
+    def _show_settings(conv: Conversation) -> None:
+        """The tab's model, permission mode and voice setting are part of its status (that is how the window shows them)."""
+        conv.transcript.status.update({k: v for k, v in (("model", conv.model), ("mode", conv.mode)) if v})
+        conv.transcript.status["speak"] = conv.speak
+
+    def _save(self) -> None:
+        """Remembers every tab: its name, its settings and (once it has one) the CLI's id of its conversation."""
+        if not self._state_path:
+            return
+        with self._lock:
+            data = {"next": self._next, "selected": self.selected,
+                    "sessions": [{"id": k.sid, "title": k.title, "cli_session": k.cli_session, "model": k.model or k.transcript.status.get("model"), "mode": k.mode or k.transcript.status.get("mode"), "speak": k.speak}
+                                 for k in (self.convs[s] for s in self.order)]}
+        try:
+            os.makedirs(os.path.dirname(self._state_path), exist_ok=True)
+            tmp = f"{self._state_path}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, self._state_path)
+        except OSError as e:
+            logging.warning(f"[CLAUDE CHAT] could not save the sessions: {e}")
+
+    def _restore(self) -> bool:
+        """Brings back the sessions of the last run. True: there is at least one."""
+        if not self._state_path or not os.path.exists(self._state_path):
+            return False
+        try:
+            with open(self._state_path, encoding="utf-8") as f:
+                data = json.load(f)
+            saved = [e for e in data.get("sessions", []) if isinstance(e, dict) and e.get("id")]
+        except (OSError, ValueError, AttributeError):
+            return False
+        for entry in saved:
+            conv = self._create(str(entry.get("title") or DEFAULT_TITLE), sid=str(entry["id"]))
+            transcript = load_history(self._config_dir, entry.get("cli_session"))
+            if transcript is not None:                              # (a conversation whose transcript is gone comes back as an empty tab)
+                conv.transcript, conv.cli_session = transcript, entry["cli_session"]
+            conv.model, conv.mode = entry.get("model") or conv.model, entry.get("mode") or conv.mode
+            conv.speak = entry.get("speak") if entry.get("speak") in ("auto", "all") else conv.speak
+            self._show_settings(conv)
+        if not self.order:
+            return False
+        self._next = max(int(data.get("next") or 1), self._next)
+        self.selected = data.get("selected") if data.get("selected") in self.convs else self.order[0]
+        return True
 
     def _conv(self, sid: Optional[str]) -> Conversation:
         return self.convs.get(sid or "") or self.convs.get(self.selected or "") or self.convs[self.order[0]]
@@ -138,7 +199,9 @@ class ClaudeChatService:
             if conv.session is not None and conv.session.alive:
                 return conv.session
             token = conv.current = object()
-            conv.session = self._factory(lambda ev, t=token: self._on_event(conv, ev, t), lambda code, t=token: self._on_exit(conv, code, t), model=conv.model, mode=conv.mode)
+            conv.resumed, conv.got_event = bool(conv.cli_session), False
+            options = {"resume": conv.cli_session} if conv.cli_session else {}
+            conv.session = self._factory(lambda ev, t=token: self._on_event(conv, ev, t), lambda code, t=token: self._on_exit(conv, code, t), model=conv.model, mode=conv.mode, **options)
             conv.session.start()
             if not self.info and not self._info_asked:                       # the slash commands, the models and the account: one process tells them all
                 self._info_asked = True
@@ -157,7 +220,16 @@ class ClaudeChatService:
             if token is not conv.current:
                 return                                              # an older process, ended on purpose
             conv.session = None
-        ops = conv.transcript.add_notice(f"The Claude session ended (exit {code}). Send a message to start it again.", "warn")
+        if conv.resumed and not conv.got_event:
+            conv.resume_failures += 1
+            if conv.resume_failures >= 2 or find_transcript(self._config_dir, conv.cli_session) is None:
+                conv.cli_session = None                             # the CLI will not carry on with it: the next message starts a new conversation
+                self._save()
+                ops = conv.transcript.add_notice(f"Claude could not carry on with the earlier conversation (exit {code}). Send a message to start a new one.", "warn")
+            else:
+                ops = conv.transcript.add_notice(f"The Claude session ended (exit {code}). Send a message to try again.", "warn")
+        else:
+            ops = conv.transcript.add_notice(f"The Claude session ended (exit {code}). Send a message to start it again.", "warn")
         ops.append({"op": "status", "status": conv.with_status(state="ended")})
         self._queue(conv, ops)
 
@@ -165,6 +237,7 @@ class ClaudeChatService:
     def _on_event(self, conv: Conversation, ev: Dict[str, Any], token) -> None:
         if token is not conv.current:
             return
+        conv.got_event = True
         if ev.get("type") == "control_response":
             response = ev.get("response") or {}
             if response.get("request_id") == conv.init_request and response.get("subtype") == "success":
@@ -174,9 +247,14 @@ class ClaudeChatService:
         for op in ops:
             if op.get("op") == "turn_end" and self.on_turn_end:
                 try:
-                    self.on_turn_end(op.get("text", ""), bool(op.get("error")), say=op.get("say"), last=op.get("last", ""), voice=bool(op.get("voice")))
+                    self.on_turn_end(op.get("text", ""), bool(op.get("error")), say=op.get("say"), last=op.get("last", ""), voice=bool(op.get("voice")), speak=conv.speak)
                 except Exception as e:
                     logging.error(f"[CLAUDE CHAT] turn end handler failed: {e}")
+        status = conv.transcript.status
+        known = (status.get("session_id"), status.get("model"), status.get("mode"))
+        if known != conv.known and status.get("session_id"):         # the CLI told us which conversation this is, or what model / mode it is using
+            conv.known, conv.cli_session = known, status["session_id"]
+            self._save()
         if not self._defaults["model"] and conv.transcript.status.get("model"):
             self._defaults["model"] = conv.transcript.status["model"]           # what the CLI chose is what the next session starts with, until you choose
         self._queue(conv, [op for op in ops if op.get("op") != "turn_end"])
@@ -194,10 +272,10 @@ class ClaudeChatService:
             self._defaults["mode"] = self._defaults["mode"] or mode
             self._queue(conv, [{"op": "status", "status": conv.with_status(mode=mode, state="idle" if conv.transcript.status["state"] == "starting" else conv.transcript.status["state"])}])
 
-    def _speak_turn(self, text: str, error: bool, say: Optional[str] = None, last: str = "", voice: bool = False) -> None:
+    def _speak_turn(self, text: str, error: bool, say: Optional[str] = None, last: str = "", voice: bool = False, speak: str = "auto") -> None:
         """The end of a turn: a summary of it, read aloud: the "[say]" sentence Claude ends its answer with, or the start of its last message.
-        A question asked by voice is ALWAYS answered aloud (a voice question that is answered in silence is no use); a typed one only in "all"."""
-        wanted = voice or self.speak == "all"
+        A question asked by voice is ALWAYS answered aloud (a voice question that is answered in silence is no use); a typed one only when the tab's Voice is "all"."""
+        wanted = voice or speak == "all"
         payload = summary_payload(say, last or text) if wanted and not error else None
         if payload:
             self._publish(TOPIC_SPEAK, json.dumps(payload, ensure_ascii=False))
@@ -259,22 +337,25 @@ class ClaudeChatService:
     def _do_attach(self, msg, conv) -> None:
         self._ensure(self._conv(self.selected))
         self.flush()                                                # nothing older than the replay
-        ops = [self._replay(self.convs[s]) for s in self.order] + [self._sessions_op(selected=self.selected), {"op": "info", "info": self.info}, {"op": "settings", "speak": self.speak}]
+        ops = [self._replay(self.convs[s]) for s in self.order] + [self._sessions_op(selected=self.selected), {"op": "info", "info": self.info}]
         self._publish(TOPIC_OUT, json.dumps({"ops": ops}, ensure_ascii=False))
 
     def _do_new(self, msg, conv) -> None:
         new = self._create()
         self._queue(new, [{"op": "reset", "items": [], "status": dict(new.transcript.status)}])
         self._queue(None, [self._sessions_op(created=new.sid, nonce=msg.get("nonce"))])
+        self._save()
 
     def _do_select(self, msg, conv) -> None:
         self.selected = conv.sid
+        self._save()
 
     def _do_rename(self, msg, conv) -> None:
         title = str(msg.get("title", "")).strip()[:60]
         if title:
             conv.title = title
             self._queue(None, [self._sessions_op()])
+            self._save()
 
     def _do_close(self, msg, conv) -> None:
         self._stop(conv)
@@ -287,6 +368,7 @@ class ClaudeChatService:
             fresh = self._create()
             self._queue(fresh, [{"op": "reset", "items": [], "status": dict(fresh.transcript.status)}])
         self._queue(None, [self._sessions_op(closed=conv.sid)])
+        self._save()
 
     def _do_send(self, msg, conv) -> None:
         text = str(msg.get("text", "")).strip()
@@ -295,13 +377,19 @@ class ClaudeChatService:
             return
         if text.lower() in ("/clear", "/new"):
             self._stop(conv)
-            self._queue(conv, conv.transcript.clear())
+            conv.cli_session = None                                 # a new conversation: the old one is not carried on
+            self._save()
+            ops = conv.transcript.clear()
+            self._show_settings(conv)
+            ops[0]["status"] = dict(conv.transcript.status)
+            self._queue(conv, ops)
             self._ensure(conv)
             return
         session = self._ensure(conv)
         if conv.title == DEFAULT_TITLE and text:                     # a session is named after its first message
             conv.title = text if len(text) <= TITLE_CHARS else text[:TITLE_CHARS - 1].rstrip() + "…"
             self._queue(None, [self._sessions_op()])
+            self._save()
         self._queue(conv, conv.transcript.add_user(text, len(images), voice=bool(msg.get("voice"))))
         session.send_user(text or "(image)", images)
 
@@ -323,6 +411,7 @@ class ClaudeChatService:
         if mode not in MODES:
             return
         conv.mode = self._defaults["mode"] = mode
+        self._save()
         self._queue(conv, [{"op": "status", "status": conv.with_status(mode=mode)}])
         if conv.session is not None and conv.session.alive:
             conv.session.set_mode(mode)
@@ -332,6 +421,7 @@ class ClaudeChatService:
         if not model:
             return
         conv.model = self._defaults["model"] = model
+        self._save()
         if conv.session is not None and conv.session.alive:
             conv.session.set_model(model)
         self._queue(conv, [{"op": "status", "status": conv.with_status(model=model)}])
@@ -339,8 +429,9 @@ class ClaudeChatService:
     def _do_set_speak(self, msg, conv) -> None:
         mode = msg.get("mode") or ("all" if msg.get("on") else "auto")          # ("on" is the old form of the message)
         if mode in ("auto", "all"):
-            self.speak = mode
-            self._queue(None, [{"op": "settings", "speak": mode}])
+            conv.speak = self._defaults["speak"] = mode
+            self._queue(conv, [{"op": "status", "status": conv.with_status(speak=mode)}])
+            self._save()
 
     def close(self) -> None:
         for conv in list(self.convs.values()):
@@ -355,7 +446,7 @@ def main() -> None:
     def publish(topic, payload, retain=False):
         client.publish(topic, payload, retain=retain)
 
-    service = ClaudeChatService(publish)
+    service = ClaudeChatService(publish, state_path=STATE_PATH)
 
     def on_connect(c, userdata, flags, reason_code, properties):
         c.subscribe(TOPIC_IN)

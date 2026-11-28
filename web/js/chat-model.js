@@ -12,7 +12,7 @@ export const modeLabel = (id) => (MODES.find((m) => m.id === id) || { label: id 
 export const nextMode = (id) => CYCLE[(CYCLE.indexOf(id) + 1) % CYCLE.length];
 
 /** An empty conversation. `items` is in order; `byId` finds one by its id. */
-export const createStore = () => ({ items: [], byId: new Map(), status: { state: "starting", model: null, mode: null, cost: 0, rate: null }, info: { commands: [], models: [] } });
+export const createStore = () => ({ items: [], byId: new Map(), status: { state: "starting", model: null, mode: null, speak: "auto", cost: 0, rate: null }, info: { commands: [], models: [] } });
 
 /** Applies the service's ops. Returns what changed, for the view: [{ type: "reset" } | { type: "item", item, isNew } | { type: "status" } | { type: "info" }]. */
 export function applyOps(store, ops) {

@@ -21,7 +21,14 @@ buttons `☰` / `Tabs`). In the narrow *strip* layout a **switcher** in the stat
 and a badge: a spinner while it works, **!** / "Needs you" when a permission waits, a green dot when it finished while you were on another. The title bar gets a pill
 ("<session> needs you") that jumps to a session that is waiting. A session is named after its first message (double-click a tab to rename). Alt+N new, Alt+W close,
 Alt+Left/Right neighbour, Alt+1-9 jump. Each session keeps its own draft, attachments, scroll position and history (Up arrow). Closing a session ends its process at once (no confirmation).
-A new session starts with the model and mode in use. Not done: resuming closed sessions (needs the CLI's jsonl history: the CLI replays nothing in this mode).
+A new session starts with the model, edit mode and voice setting in use.
+
+**Sessions survive a restart** (`data/claude_chat_sessions.json`, written by the service on every change; gitignored runtime state). Per tab it keeps the name, the **model**, the
+**edit setting** (permission mode: ask / auto-edit / plan ...), the **Voice flag** (auto / all: now per tab, part of the tab's status) and the CLI's id of the conversation; plus which tab was
+selected. After a restart the tabs come back, the history is rebuilt from the CLI's own transcript (`<config dir>/projects/*/<id>.jsonl`, `utils/clChatHistory.py`: messages, answers,
+thinking, tool calls with results; the latest 300 items, a note says if more were left out), and the process (started when the tab is used) gets `--resume <id>`, so Claude remembers too.
+A tab whose transcript is gone comes back empty with its settings. If a resumed process ends without a word twice (or its transcript vanished) the id is dropped and the next message starts
+a new conversation. `/clear` drops the id and keeps the tab's settings. Not done: a list of closed sessions to reopen.
 
 ## The CLI protocol (measured against claude 2.1.332, 2026-11-28)
 `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio`
@@ -41,6 +48,7 @@ A new session starts with the model and mode in use. Not done: resuming closed s
 | File | What |
 |---|---|
 | `src/utils/clChatSession.py` | the `claude` process: lines in / out, control requests, permission answers. No meaning, no MQTT. |
+| `src/utils/clChatHistory.py` | a conversation read back from the CLI's jsonl transcript into the same items. Pure. |
 | `src/utils/clChatTranscript.py` | events -> items (`user`, `assistant`, `thinking`, `tool`, `permission`, `notice`) and the ops that change them (`upsert`, `status`, `reset`, `turn_end`). Pure. |
 | `src/clClaudeChat.py` | the service: topics, one `Conversation` (process + transcript) per session, a 30 ms coalescing publisher, replay of every session on attach. Supervised as "Claude Chat" (`modules.json`). |
 | `src/utils/clClaudeSpeech.py` | `speakable_text` / `speech_payload`, shared with the terminal bridge. |
@@ -51,18 +59,18 @@ A new session starts with the model and mode in use. Not done: resuming closed s
 
 ## Topics
 - `jarvis/claude/chat/in` JSON `{kind, sid?}` (`sid`: the session; without it the one last selected): `attach`, `send {text, images?}` (`/clear` and `/new` start that session over), `interrupt`,
-  `permission {request_id, allow, always?}`, `set_mode {mode}`, `set_model {model}`, `set_speak {mode: "auto"|"all"}` (global), and for sessions `new {nonce}`, `select`, `rename {title}`, `close`.
+  `permission {request_id, allow, always?}`, `set_mode {mode}`, `set_model {model}`, `set_speak {mode: "auto"|"all"}` (that tab's), and for sessions `new {nonce}`, `select`, `rename {title}`, `close`.
 - `jarvis/claude/chat/out` `{ops:[...]}`; the ops of a session carry its `sid`: `reset {sid,items,status}` (a replay, on attach, one per session), `upsert {sid,item}`, `status {sid}`; global:
-  `sessions {list:[{id,title}], selected?, created?, nonce?, closed?}` (the window selects `created` when the `nonce` is the one it asked with), `info {commands, models, account}`, `settings {speak}`. In `NO_REPLAY` of `clWebUI.py`.
+  `sessions {list:[{id,title}], selected?, created?, nonce?, closed?}` (the window selects `created` when the `nonce` is the one it asked with), `info {commands, models, account}` (a session's `status` carries its `model`, `mode` and `speak`). In `NO_REPLAY` of `clWebUI.py`.
   A background session keeps streaming, its ops just land in its own store. **`select` is what a voice question follows**: it is answered in the selected session.
 - `jarvis/claude/question` `{text}`: **voice** ("ask claude ..."): answered here, shown in the window as "by voice"; keys / control_key / cols payloads (the old Qt widget) are ignored.
-- `jarvis/sys/speak`: at the end of every turn **a summary** is read aloud, never the answer: Claude is told (`CHAT_PROMPT`) to end each final answer with one line `[say] <one sentence, at most 20 words>`; the transcript hides that line (also while it streams, even a half-written `[sa`) and keeps it as `turn_end.say`; the service speaks only that (`summary_payload` in `utils/clClaudeSpeech.py`), or, if Claude forgot it, the start of its last message cut to 180 characters. A trailing "?" re-opens the mic. **A question asked by voice is always answered aloud** (a voice question answered in silence is no use); the Voice chip decides only about typed messages: *auto* (default) leaves them silent, *all* reads them too. There is no "off": to silence everything, turn the speaker down.
+- `jarvis/sys/speak`: at the end of every turn **a summary** is read aloud, never the answer: Claude is told (`CHAT_PROMPT`) to end each final answer with one line `[say] <one sentence, at most 20 words>`; the transcript hides that line (also while it streams, even a half-written `[sa`) and keeps it as `turn_end.say`; the service speaks only that (`summary_payload` in `utils/clClaudeSpeech.py`), or, if Claude forgot it, the start of its last message cut to 180 characters. A trailing "?" re-opens the mic. **A question asked by voice is always answered aloud** (a voice question answered in silence is no use); the Voice chip (per tab) decides only about typed messages: *auto* (default) leaves them silent, *all* reads them too. There is no "off": to silence everything, turn the speaker down.
 - `jarvis/claude/chat/online` (retained, last will): while it is true the terminal bridge (`clClaudeBridge.py`) ignores voice questions, so nothing is asked twice; if the chat
   service is off, the terminal bridge answers as before.
 
 ## Behaviour worth knowing
-- Sessions are not saved: each time the service starts there is one empty session. A session's process starts when something is sent in it (or when the window attaches, for the selected one); `initialize` (commands, models) is asked once, by the first process.
-- A new session starts fresh each time the service starts (no `--continue`: the CLI replays no history in this mode, so the window would be empty while Claude remembered).
+- A session's process starts when something is sent in it (or when the window attaches, for the selected one); `initialize` (commands, models) is asked once, by the first process.
+- A restart brings the tabs back (see Sessions); the history is rebuilt from the transcript because the CLI replays none in this mode.
 - Permission mode starts at the CLI's own (`default`: it asks before edits); the chip cycles Ask / Auto-edit / Plan with Shift+Tab (never into bypass).
 - Events and exits of an older session (after "/new") are ignored via a token, so a late exit is not shown as a crash.
 - Links never navigate the dashboard: `claude-chat.js` calls `openExternal` (shell IPC `shell:open-external`, http/https only).
