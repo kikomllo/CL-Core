@@ -1,8 +1,16 @@
 # Claude chat (the dashboard's Claude window)
 
 The Claude window is a **chat**, not a terminal: `src/clClaudeChat.py` keeps Claude Code running in its headless streaming mode and publishes the
-conversation as items on MQTT; `web/js/claude-chat.js` draws them (messages, tool cards, permission buttons, slash menu, model / mode / voice chips,
-pasted images). Nothing depends on a terminal grid, so the window can be any size and any zoom. The `>_` button (or `/terminal`) still switches to a
+conversation as items on MQTT; `web/js/claude-chat.js` draws them as a **Workbench**: the conversation on one side (a label and the text, no bubbles; tool
+calls collapse into one line, "3 steps · 1 file changed"), and a panel on the other with the Claude Code robot (it blinks, thinks, works, raises an arm when it
+needs you, moves while it talks: `web/js/robot.js`), a progress bar, the steps of this turn (click one for its command / diff / output), the files changed
+(+/− lines) and a pending permission as a sheet with the full diff. Plus the slash menu, model / mode / voice chips and pasted images in the composer.
+
+**Resizing** (`layoutFor` in `chat-model.js`, decided from the window's size in design px so a zoom counts): *wide* (760 and up) the panel is a 300 px column;
+*rail* (520-760) it folds into a 62 px rail (robot, step counter, progress line) that opens over the conversation on a click; *strip* (under 520) no side
+column, a status bar on top and the panel drops down from it as a drawer; *short* (under 380 tall) the composer is one line. In rail and strip the panel opens
+by itself when Claude asks for permission (the steps shrink and the files list steps aside so the decision comes first) and closes when answered, unless you
+opened it. `.cc-side` and `.cc-body` are elastic regions for the window's minimum size (`ui.js` ELASTIC), so the minimum is the title bar plus the composer. Nothing depends on a terminal grid, so the window can be any size and any zoom. The `>_` button (or `/terminal`) still switches to a
 real shell terminal (`console.js`, `clConsole.py`, see `claude-bridge-widget.md`). Why not embed the real TUI: Claude draws no input box in a grid
 under ~38 rows, every resize makes it redraw, and **on a ConPTY a grow is not followed by a redraw** (measured: after a resize to 150 columns the
 main screen kept its 120-column dividers; only a shrink redraws), so a window-shaped terminal can never be reliable.

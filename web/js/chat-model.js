@@ -105,3 +105,57 @@ export function prettyModel(id) {
   const m = /^claude-([a-z]+)-(\d+)-(\d+)/i.exec(id || "");
   return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}.${m[3]}` : id || "";
 }
+
+// ---- the Workbench: the conversation on one side, what Claude is doing (steps, files changed, a pending permission) in a panel on the other
+
+/** The steps of the current turn (everything after your last message): tool calls and permission requests. */
+export function turnSteps(items) {
+  let start = 0;
+  for (let i = items.length - 1; i >= 0; i--) if (items[i].kind === "user") { start = i + 1; break; }
+  return items.slice(start).filter((i) => i.kind === "tool" || i.kind === "permission");
+}
+export function stepStats(steps) {
+  const done = steps.filter((s) => (s.kind === "tool" ? s.status !== "running" : s.status !== "pending")).length;
+  return { total: steps.length, done };
+}
+
+const FILE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+const countLines = (s) => (s ? String(s).split("\n").length : 0);
+/** The files Claude has changed in this conversation, from the tool calls that finished: [{ path, plus, minus }]. */
+export function fileChanges(items) {
+  const by = new Map();
+  for (const it of items) {
+    if (it.kind !== "tool" || it.status !== "done" || !FILE_TOOLS.has(it.name)) continue;
+    const i = it.input || {};
+    const path = i.file_path || i.notebook_path || it.summary;
+    if (!path) continue;
+    let plus = 0, minus = 0;
+    if (it.name === "Edit") { plus = countLines(i.new_string); minus = countLines(i.old_string); }
+    else if (it.name === "MultiEdit") for (const e of i.edits || []) { plus += countLines(e.new_string); minus += countLines(e.old_string); }
+    else if (it.name === "Write") plus = countLines(i.content);
+    else plus = countLines(i.new_source);
+    const cur = by.get(path) || { path, plus: 0, minus: 0 };
+    cur.plus += plus; cur.minus += minus;
+    by.set(path, cur);
+  }
+  return [...by.values()];
+}
+
+/** What the robot is doing: idle, think, work, ask (a permission is waiting), talk (an answer is being written). */
+export function robotState(items, status) {
+  if (status.state === "ended" || status.state === "starting") return "idle";
+  if (items.some((i) => i.kind === "permission" && i.status === "pending")) return "ask";
+  if (status.state !== "busy") return "idle";
+  const last = items[items.length - 1];
+  if (last && last.kind === "assistant" && last.streaming) return "talk";
+  if (items.some((i) => i.kind === "tool" && i.status === "running")) return "work";
+  return "think";
+}
+export const robotText = (state, status) => (status.state === "starting" ? "Starting…" : status.state === "ended" ? "Session ended"
+  : { idle: "Ready", think: "Thinking…", work: "Working…", ask: "Waiting for your OK", talk: "Answering" }[state]);
+
+/** How the window is laid out, from its size in design px: wide (a panel column), rail (the panel folds into a thin rail), strip (a status bar on top,
+ *  the panel is a drawer); `short`: the composer shrinks to a line; `tiny`: the status bar drops its detail. */
+export function layoutFor(w, h) {
+  return { mode: w >= 760 ? "wide" : w >= 520 ? "rail" : "strip", short: h < 380, tiny: w < 400 };
+}

@@ -127,7 +127,8 @@ const ELASTIC = [
   { sel: ".av-vol", w: 30 },                                // an app's volume bar shrinks to a short bar
   { sel: ".tabs-pill", w: 0 },                            // a row of tabs that scrolls sideways
   { sel: ".t-screen, .cl-term", w: 350, h: 140 },        // terminals: 40 columns (~310 px) plus the screen's padding, and a few rows
-  { sel: ".cc-body", w: 300, h: 120 },                   // the Claude chat's conversation: it scrolls, so a long one must not set the window's minimum
+  { sel: ".cc-body", w: 300, h: 120 },
+  { sel: ".cc-side", w: 0 },                          // the Claude chat's activity panel: a column, a rail or a drawer by the window's size, so it never sets the minimum                   // the Claude chat's conversation: it scrolls, so a long one must not set the window's minimum
 ];
 // Controls that appear over the content on hover (the volume bar) are drawn absolutely, so they take no room by themselves; while measuring, each one
 // reserves the strip it covers on the right of its container (its own width, its distance from the edge, and OVERLAY_GAP design px between it and

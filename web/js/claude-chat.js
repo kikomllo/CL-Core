@@ -1,44 +1,37 @@
-// The Claude chat: a conversation drawn the way a chat is, not a terminal. src/clClaudeChat.py keeps Claude Code running in its headless streaming
-// mode and publishes the conversation as items (messages, tool calls, permission requests) on jarvis/claude/chat/out; this draws them and sends
-// what you do (a message, Stop, an answer to a permission request, a mode or model change) on jarvis/claude/chat/in. Nothing here depends on a
-// terminal grid, so the window can be any size and any zoom, and the text reflows.
+// The Claude chat, laid out as a Workbench: the conversation on one side, and what Claude is doing (the robot, the steps of this turn, the files it changed,
+// a permission waiting for you) in a panel on the other. src/clClaudeChat.py keeps Claude Code running in its headless streaming mode and publishes the
+// conversation as items (messages, tool calls, permission requests) on jarvis/claude/chat/out; this draws them and sends what you do (a message, Stop,
+// an answer to a permission request, a mode or model change) on jarvis/claude/chat/in. Nothing depends on a terminal grid, so the window can be any size:
+//   wide (760+ design px)  the panel is a column beside the conversation;
+//   rail (520-760)         the panel folds into a thin rail (the robot, a step counter, a progress line); it opens over the conversation on a click,
+//                          and by itself when Claude needs a decision;
+//   strip (under 520)      no side column: a status bar on top, and the panel drops down from it as a drawer;
+//   short (under 380 tall) the composer shrinks to a line.
 import { bridge } from "./bridge.js";
 import { h } from "./ui.js";
 import { openExternal } from "./shell.js";
 import { renderMarkdown } from "./markdown.js";
-import { createStore, applyOps, isBusy, stateText, formatCost, ratePercent, slashMatches, toolPreview, alwaysLabel, resultSummary, historyOf,
-         modeLabel, nextMode, MODES, prettyModel, isImage } from "./chat-model.js";
+import { robotEl, setRobot } from "./robot.js";
+import { createStore, applyOps, isBusy, formatCost, ratePercent, slashMatches, toolPreview, alwaysLabel, resultSummary, historyOf, modeLabel, nextMode,
+         prettyModel, isImage, turnSteps, stepStats, fileChanges, robotState, robotText, layoutFor } from "./chat-model.js";
 
 export const TOPIC_IN = "jarvis/claude/chat/in", TOPIC_OUT = "jarvis/claude/chat/out";
 const NO_ANSWER_MS = 5000;
 const LOCAL_COMMAND = { name: "terminal", description: "Open a shell terminal in this window (the >_ button goes back)" };
 const RESULT_DOM_CHARS = 6000;                                      // how much of a tool's output is put on the page (the rest is in the conversation anyway)
+const isStep = (i) => i && (i.kind === "tool" || i.kind === "permission");
 
-/** A small spark: eight rounded rays of two lengths. Drawn here (it takes the colour of the text around it) rather than loaded. */
-export function claudeMark(size = 18) {
-  const rays = [0, 45, 90, 135, 180, 225, 270, 315].map((a, i) => {
-    const len = i % 2 ? 7.2 : 9.6;
-    const r = (a * Math.PI) / 180;
-    return `<line x1="12" y1="12" x2="${(12 + Math.sin(r) * len).toFixed(2)}" y2="${(12 - Math.cos(r) * len).toFixed(2)}"/>`;
-  }).join("");
-  const span = document.createElement("span");
-  span.className = "cc-mark";
-  span.style.cssText = `width:calc(${size} * var(--u));height:calc(${size} * var(--u))`;
-  span.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round">${rays}</svg>`;
-  return span;
-}
-
-/** `onState({ busy, text })` is called whenever the session's state changes (the window's title bar shows it). Returns { focus, dispose }. */
+/** `onState({ busy, text, state })` is called whenever the session's state changes (the window's title bar shows it). Returns { focus, dispose }. */
 export function createChat(host, { onState = () => {}, onTerminal = () => {} } = {}) {
   const store = createStore();
   const els = new Map();                                            // item id -> its element
-  const open = new Set();                                           // tool cards the user opened
-  let stick = true, heard = false, history = [], historyAt = -1, draft = "", slashAt = 0, attachments = [];
+  const open = new Set();                                           // steps the user opened
+  let stick = true, heard = false, history = [], historyAt = -1, draft = "", slashAt = 0, attachments = [], pinned = false, auto = false, turnStart = 0, panelQueued = false;
   const redraw = new Map();                                         // streamed items waiting for the next frame
 
   // ---------------------------------------------------------------- structure
   const list = h("div", { class: "cc-list" });
-  const empty = h("div", { class: "cc-empty" }, claudeMark(34), h("div", { class: "cc-empty-title" }, "Claude"),
+  const empty = h("div", { class: "cc-empty" }, robotEl(64, "idle"), h("div", { class: "cc-empty-title" }, "Claude"),
     h("div", { class: "cc-empty-sub" }, "Ask a question or hand it a task in this project."),
     h("div", { class: "cc-empty-keys" }, h("span", {}, "Enter ", h("i", {}, "send")), h("span", {}, "Shift+Enter ", h("i", {}, "new line")), h("span", {}, "/ ", h("i", {}, "commands")), h("span", {}, "Esc ", h("i", {}, "stop"))));
   const scroll = h("div", { class: "cc-scroll", tabindex: "-1" }, empty, list);
@@ -56,15 +49,54 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
   const usage = h("span", { class: "cc-usage" });
   const meta = h("div", { class: "cc-meta" }, modeChip, h("span", { class: "cc-modelwrap" }, modelChip, pop), speakChip, h("span", { class: "cc-spacer" }), usage);
   const dock = h("div", { class: "cc-dock" }, slash, atts, h("div", { class: "cc-compose" }, input, sendBtn), meta);
-  const root = h("div", { class: "cc" }, h("div", { class: "cc-body" }, scroll, jump), hintBar, dock);
+
+  // the status bar (narrow windows) and the panel (every size: a column, a drawer or an overlay)
+  const stripRobot = robotEl(26), stripTitle = h("span", { class: "st" }), stripSub = h("span", { class: "sm" }), stripFill = h("i");
+  const strip = h("div", { class: "cc-strip" }, stripRobot, stripTitle, stripSub, h("span", { class: "gap" }), h("span", { class: "bar3" }, stripFill),
+    h("button", { class: "cc-btn", type: "button", onclick: () => openPanel() }, "Steps"));
+  const statRobot = robotEl(44), statTitle = h("b"), statSub = h("small"), barFill = h("i"), stepCount = h("span"), stepsEl = h("ul", { class: "cc-steps" }), filesEl = h("div", { class: "cc-files" }), sheetEl = h("div", { class: "cc-sheetwrap" });
+  const panel = h("div", { class: "cc-panel" },
+    h("div", { class: "cc-stat" }, statRobot, h("div", {}, statTitle, statSub), h("span", { class: "gap" }), h("button", { class: "cc-x", type: "button", "aria-label": "Close", onclick: () => closePanel() }, "✕")),
+    h("div", { class: "cc-bar" }, barFill), h("div", { class: "cc-sec" }, h("span", {}, "Steps"), stepCount), stepsEl,
+    h("div", { class: "cc-sec files-h" }, h("span", {}, "Files changed")), filesEl, sheetEl);
+  const tabRobot = robotEl(34), tabN = h("span", { class: "n" }), tabFill = h("i");
+  const tab = h("button", { class: "cc-tab", type: "button", "aria-label": "Open the activity panel", onclick: () => openPanel() }, tabRobot, tabN, h("span", { class: "v" }, tabFill));
+  const side = h("aside", { class: "cc-side" }, tab, panel);
+  const scrim = h("div", { class: "cc-scrim", onclick: () => closePanel() });
+  const probe = h("span", { class: "cc-probe", "aria-hidden": "true" });
+  const root = h("div", { class: "cc", "data-m": "wide", "data-h": "tall", "data-w": "ok" }, h("div", { class: "cc-main" }, strip, h("div", { class: "cc-body" }, scroll, jump), hintBar, dock), side, scrim, probe);
   host.append(root);
+
+  // ---------------------------------------------------------------- layout: the panel changes shape with the window
+  function applyLayout() {
+    const u = probe.getBoundingClientRect().width / 100 || 1;       // the dashboard's unit as this window has it (zoom included)
+    const w = root.clientWidth / u, hh = root.clientHeight / u;
+    if (!w || !hh) return;
+    const l = layoutFor(w, hh);
+    root.dataset.m = l.mode; root.dataset.h = l.short ? "short" : "tall"; root.dataset.w = l.tiny ? "tiny" : "ok";
+    if (l.mode === "wide") root.classList.remove("open");
+    syncOpen();
+  }
+  const ro = new ResizeObserver(applyLayout);
+  ro.observe(root);
+  window.addEventListener("jarvis-unit", applyLayout); window.addEventListener("jarvis-widget-zoom", applyLayout);
+  const pending = () => store.items.find((i) => i.kind === "permission" && i.status === "pending");
+  function syncOpen() {                                             // Claude needs a decision: the panel opens by itself, and closes again once it is answered
+    const p = pending();
+    root.classList.toggle("has-sheet", !!p);
+    if (root.dataset.m === "wide") return;
+    if (p && !root.classList.contains("open")) { root.classList.add("open"); auto = true; }
+    else if (!p && auto && !pinned) { root.classList.remove("open"); auto = false; }
+  }
+  function openPanel() { if (root.dataset.m === "wide") return; pinned = true; auto = false; root.classList.add("open"); }
+  function closePanel() { pinned = false; auto = false; root.classList.remove("open"); }
 
   // ---------------------------------------------------------------- scrolling
   const nearBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 90;
   function toBottom(force) { if (force) stick = true; if (stick) requestAnimationFrame(() => { scroll.scrollTop = scroll.scrollHeight; jump.hidden = true; }); }
   scroll.addEventListener("scroll", () => { stick = nearBottom(); jump.hidden = stick; });
 
-  // ---------------------------------------------------------------- items
+  // ---------------------------------------------------------------- the conversation
   function previewEl(name, inputObj) {
     const p = toolPreview(name, inputObj);
     if (p.type === "command") return h("div", { class: "cc-prev" }, p.note ? h("div", { class: "cc-prev-note" }, p.note) : null, h("pre", { class: "cc-code" }, `$ ${p.text}`));
@@ -75,53 +107,50 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
     if (p.type === "code") return h("div", { class: "cc-prev" }, p.path ? h("div", { class: "cc-prev-note" }, p.path) : null, h("pre", { class: "cc-code" }, p.text));
     return h("div", { class: "cc-prev" }, h("pre", { class: "cc-code" }, p.text));
   }
-
-  function toolEl(item) {
-    const isOpen = open.has(item.id);
-    const head = h("button", { class: "cc-tool-head", type: "button", "aria-expanded": String(isOpen), onclick: () => { isOpen ? open.delete(item.id) : open.add(item.id); draw(store.byId.get(item.id)); } },
-      h("span", { class: "cc-dot" }), h("span", { class: "cc-tool-name" }, item.name || "Tool"), h("span", { class: "cc-tool-sum" }, item.summary || ""),
-      h("span", { class: "cc-tool-res" }, item.status === "running" ? "running…" : resultSummary(item.result)), h("span", { class: "cc-chev" }, isOpen ? "▾" : "▸"));
-    const body = isOpen ? h("div", { class: "cc-tool-body" }, previewEl(item.name, item.input),
-      item.result ? h("pre", { class: "cc-code cc-result" }, item.result.length > RESULT_DOM_CHARS ? `${item.result.slice(0, RESULT_DOM_CHARS)}\n… (${item.result.length - RESULT_DOM_CHARS} more characters)` : item.result) : null) : null;
-    return h("div", { class: "cc-item cc-tool", "data-status": item.status }, head, body);
+  const indexOf = (item) => store.items.findIndex((i) => i.id === item.id);
+  /** The run of tool calls and permission requests this item is in: the conversation shows one line for it ("3 steps"), the panel has the detail. */
+  function runOf(item) {
+    const items = store.items;
+    const at = indexOf(item);
+    let a = at, b = at;
+    while (a > 0 && isStep(items[a - 1])) a--;
+    while (b < items.length - 1 && isStep(items[b + 1])) b++;
+    return items.slice(a, b + 1);
   }
-
-  function permissionEl(item) {
-    const pending = item.status === "pending";
-    const label = alwaysLabel(item.suggestions);
-    const answer = (allow, always) => bridge.pub(TOPIC_IN, { kind: "permission", request_id: item.request_id, allow, always: !!always });
-    return h("div", { class: "cc-item cc-perm", "data-status": item.status },
-      h("div", { class: "cc-perm-head" }, claudeMark(14), h("span", {}, pending ? "Claude wants to use " : item.status === "allowed" ? "Allowed " : "Declined "), h("b", {}, item.tool || "a tool"),
-        h("span", { class: "cc-tool-sum" }, item.summary || "")),
-      pending ? previewEl(item.tool_name || item.tool, item.input) : null,
-      pending ? h("div", { class: "cc-perm-actions" },
-        h("button", { class: "cc-btn primary", type: "button", onclick: () => answer(true, false) }, "Allow"),
-        label ? h("button", { class: "cc-btn", type: "button", onclick: () => answer(true, true) }, label) : null,
-        h("button", { class: "cc-btn", type: "button", onclick: () => answer(false, false) }, "Deny")) : null);
+  function stepRef(item) {
+    const run = runOf(item);
+    if (run[0].id !== item.id) return h("div", { class: "cc-item", hidden: true });
+    const asking = run.some((i) => i.kind === "permission" && i.status === "pending"), running = run.some((i) => i.kind === "tool" && i.status === "running");
+    const files = fileChanges(run).length;
+    const text = `${run.length} step${run.length > 1 ? "s" : ""}${files ? ` · ${files} file${files > 1 ? "s" : ""} changed` : ""}${asking ? " · waiting for you" : running ? " · working" : ""}`;
+    return h("div", { class: "cc-item cc-refwrap" }, h("button", { class: `cc-ref${asking ? " ask" : ""}`, type: "button", onclick: () => openPanel() }, text, h("span", { class: "go" }, " →")));
   }
-
   function assistantEl(item) {
+    let prev = null;
+    for (let i = indexOf(item) - 1; i >= 0; i--) { const k = store.items[i].kind; if (isStep(store.items[i]) || k === "thinking") continue; prev = k; break; }
     const body = h("div", { class: "cc-md" });
     body.innerHTML = renderMarkdown(item.text);
-    const el = h("div", { class: "cc-item cc-assistant", "data-streaming": item.streaming ? "1" : "0" }, claudeMark(16), body);
+    const el = h("div", { class: "cc-item cc-turn c", "data-streaming": item.streaming ? "1" : "0" }, prev === "assistant" ? null : h("div", { class: "lbl" }, "Claude"), body);
     el._body = body;
     return el;
   }
-
   function build(item) {
     switch (item.kind) {
-      case "user": return h("div", { class: "cc-item cc-user" }, h("div", { class: "cc-bubble" }, item.text, item.voice ? h("span", { class: "cc-imgnote" }, " · by voice") : null, item.images ? h("span", { class: "cc-imgnote" }, ` · ${item.images} image${item.images > 1 ? "s" : ""}`) : null));
+      case "user": return h("div", { class: "cc-item cc-turn u" }, h("div", { class: "lbl" }, "You", item.voice ? " · by voice" : ""), h("div", { class: "txt" }, item.text, item.images ? h("span", { class: "cc-imgnote" }, ` · ${item.images} image${item.images > 1 ? "s" : ""}`) : null));
       case "assistant": return assistantEl(item);
       case "thinking":
-        if (!item.text) return item.streaming ? h("div", { class: "cc-item cc-think live" }, claudeMark(12), h("span", {}, "Thinking")) : h("div", { class: "cc-item", hidden: true });
-        return h("details", { class: "cc-item cc-think" }, h("summary", {}, claudeMark(12), h("span", {}, item.streaming ? "Thinking…" : "Thought")), h("div", { class: "cc-think-text" }, item.text));
-      case "tool": return toolEl(item);
-      case "permission": return permissionEl(item);
+        if (!item.text) return item.streaming ? h("div", { class: "cc-item cc-think live" }, h("span", { class: "spin" }), h("span", {}, "thinking")) : h("div", { class: "cc-item", hidden: true });
+        return h("details", { class: "cc-item cc-think" }, h("summary", {}, h("span", {}, item.streaming ? "Thinking…" : "Thought")), h("div", { class: "cc-think-text" }, item.text));
+      case "tool": case "permission": return stepRef(item);
       case "notice": return h("div", { class: `cc-item cc-note ${item.level || "info"}` }, item.text);
       default: return h("div", { class: "cc-item", hidden: true });
     }
   }
-
+  function replace(item) {
+    const el = build(item), old = els.get(item.id);
+    if (old) old.replaceWith(el); else list.append(el);
+    els.set(item.id, el);
+  }
   function draw(item) {
     if (!item) return;
     const was = nearBottom();
@@ -132,13 +161,11 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
       if (redraw.size === 1) requestAnimationFrame(() => { for (const it of redraw.values()) { const e = els.get(it.id); if (e && e._body) e._body.innerHTML = renderMarkdown(it.text); } redraw.clear(); if (stick) scroll.scrollTop = scroll.scrollHeight; });
       return;
     }
-    const el = build(item);
-    if (old) old.replaceWith(el); else list.append(el);
-    els.set(item.id, el);
-    if (was || item.kind === "user") { stick = true; }
+    replace(item);
+    if (isStep(item)) { const first = runOf(item)[0]; if (first.id !== item.id) replace(first); }      // the run's one line counts its steps
+    if (was || item.kind === "user") stick = true;
     toBottom(false);
   }
-
   function redrawAll() {
     list.replaceChildren(); els.clear();
     for (const item of store.items) { const el = build(item); list.append(el); els.set(item.id, el); }
@@ -146,6 +173,51 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
     history = historyOf(store.items);
     stick = true; toBottom(true);
   }
+
+  // ---------------------------------------------------------------- the panel: steps, files, a permission
+  function stepRow(item) {
+    const perm = item.kind === "permission", isOpen = open.has(item.id);
+    const mark = perm ? (item.status === "pending" ? h("span", { class: "spin" }) : item.status === "allowed" ? h("span", { class: "ok" }, "✓") : h("span", { class: "bad" }, "✕"))
+      : item.status === "running" ? h("span", { class: "spin" }) : item.status === "error" ? h("span", { class: "bad" }, "✕") : h("span", { class: "ok" }, "✓");
+    const head = h("button", { class: "cc-step", type: "button", "aria-expanded": String(isOpen), onclick: () => { isOpen ? open.delete(item.id) : open.add(item.id); paintPanel(); } },
+      mark, h("span", { class: "tn" }, perm ? "Permission" : item.name || "Tool"), h("span", { class: "sum" }, perm ? `${item.tool || ""} ${item.summary || ""}`.trim() : item.summary || ""),
+      !perm && item.status !== "running" && item.result ? h("span", { class: "res" }, resultSummary(item.result)) : null);
+    const detail = isOpen && !perm ? h("div", { class: "cc-step-detail" }, previewEl(item.name, item.input),
+      item.result ? h("pre", { class: "cc-code cc-result" }, item.result.length > RESULT_DOM_CHARS ? `${item.result.slice(0, RESULT_DOM_CHARS)}\n… (${item.result.length - RESULT_DOM_CHARS} more characters)` : item.result) : null) : null;
+    return h("li", { "data-status": item.status }, head, detail);
+  }
+  function sheetFor(item) {
+    const label = alwaysLabel(item.suggestions);
+    const answer = (allow, always) => bridge.pub(TOPIC_IN, { kind: "permission", request_id: item.request_id, allow, always: !!always });
+    return h("div", { class: "cc-sheet" }, h("h4", {}, `${item.tool || "A tool"} ${item.summary || ""}`.trim()), h("p", {}, "Claude is asking before it does this."),
+      previewEl(item.tool_name || item.tool, item.input),
+      h("div", { class: "act" }, h("button", { class: "cc-btn primary", type: "button", onclick: () => answer(true, false) }, "Allow"),
+        label ? h("button", { class: "cc-btn", type: "button", onclick: () => answer(true, true) }, label) : null,
+        h("button", { class: "cc-btn", type: "button", onclick: () => answer(false, false) }, "Deny")));
+  }
+  function elapsed() { return turnStart && isBusy(store.status) ? ` · ${Math.max(0, Math.round((Date.now() - turnStart) / 1000))}s` : ""; }
+  function subText(steps, s) {
+    const { total, done } = stepStats(steps);
+    return total ? `${done} of ${total} step${total > 1 ? "s" : ""}${elapsed()}` : isBusy(s) ? `Starting the task${elapsed()}` : store.items.length ? "Nothing running" : "No task running";
+  }
+  function paintPanel() {
+    panelQueued = false;
+    const s = store.status, state = robotState(store.items, s), steps = turnSteps(store.items), { total, done } = stepStats(steps), files = fileChanges(store.items), p = pending();
+    const text = robotText(state, s), pct = total ? Math.round((done / total) * 100) : 0;
+    const sub = subText(steps, s);
+    [statRobot, stripRobot, tabRobot].forEach((r) => setRobot(r, state));
+    statTitle.textContent = stripTitle.textContent = text; statSub.textContent = stripSub.textContent = sub;
+    barFill.style.width = stripFill.style.width = `${pct}%`; tabFill.style.height = `${pct}%`; tabN.textContent = String(done); stepCount.textContent = String(total);
+    tabN.hidden = !total;
+    stepsEl.replaceChildren(...steps.map(stepRow));
+    filesEl.replaceChildren(...(files.length ? files.map((f) => h("div", {}, h("span", { class: "fp" }, f.path), h("span", {}, h("span", { class: "plus" }, `+${f.plus}`), " ", h("span", { class: "minus" }, `−${f.minus}`))))
+      : [h("div", { class: "none" }, "none yet")]));
+    sheetEl.replaceChildren(...(p ? [sheetFor(p)] : []));
+    syncOpen();
+    onState({ busy: isBusy(s), text: state === "ask" ? "Needs you" : isBusy(s) ? text : s.state === "idle" ? "Ready" : text, state });
+  }
+  const schedulePanel = () => { if (!panelQueued) { panelQueued = true; requestAnimationFrame(paintPanel); } };
+  const ticker = setInterval(() => { if (isBusy(store.status)) statSub.textContent = stripSub.textContent = subText(turnSteps(store.items), store.status); }, 1000);      // the seconds of the task keep counting
 
   // ---------------------------------------------------------------- status, chips
   function paintStatus() {
@@ -161,7 +233,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
     speakChip.classList.toggle("off", s.speak === false);
     const rate = ratePercent(s.rate), cost = formatCost(s.cost);
     usage.textContent = [rate != null ? `${rate}% of the 5h limit` : "", cost].filter(Boolean).join(" · ");
-    onState({ busy, text: stateText(s), state: s.state });
+    schedulePanel();
   }
   function paintPop() {
     pop.replaceChildren(...(store.info.models || []).map((m) => h("button", { class: "cc-pop-item", type: "button", role: "menuitem", onclick: () => { bridge.pub(TOPIC_IN, { kind: "set_model", model: m.value }); pop.hidden = true; } },
@@ -177,14 +249,18 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
     heard = true; hintBar.hidden = true;
     for (const c of applyOps(store, m.ops)) {
       if (c.type === "reset") { redrawAll(); paintStatus(); }
-      else if (c.type === "item") { empty.hidden = true; draw(c.item); if (c.item.kind === "user") history = historyOf(store.items); }
-      else if (c.type === "status") paintStatus();
+      else if (c.type === "item") {
+        empty.hidden = true; draw(c.item);
+        if (c.item.kind === "user") { history = historyOf(store.items); if (c.isNew) turnStart = Date.now(); }
+      } else if (c.type === "status") paintStatus();
       else if (c.type === "info") paintSlash();
     }
+    schedulePanel();
   });
   bridge.pub(TOPIC_IN, { kind: "attach" });
   const quiet = setTimeout(() => { if (!heard) { hintBar.textContent = "The Claude chat service did not answer. Restart JARVIS (python boot.py) to start it."; hintBar.hidden = false; } }, NO_ANSWER_MS);
   paintStatus();
+  requestAnimationFrame(applyLayout);
 
   // ---------------------------------------------------------------- composer
   function autosize() { input.style.height = "auto"; input.style.height = `${Math.min(input.scrollHeight, parseFloat(getComputedStyle(input).lineHeight || 20) * 9)}px`; }
@@ -213,7 +289,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
     const menu = !slash.hidden && slash._found && slash._found.length;
     if (menu && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); slashAt = (slashAt + (e.key === "ArrowDown" ? 1 : slash._found.length - 1)) % slash._found.length; paintSlash(); return; }
     if (menu && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !input.value.includes(" ")))) { e.preventDefault(); pick(slash._found[slashAt]); return; }
-    if (e.key === "Escape") { e.preventDefault(); if (menu) { slash.hidden = true; } else if (isBusy(store.status)) stop(); return; }
+    if (e.key === "Escape") { e.preventDefault(); if (menu) { slash.hidden = true; } else if (isBusy(store.status)) stop(); else closePanel(); return; }
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); return; }
     if (e.key === "Tab" && e.shiftKey) { e.preventDefault(); setMode(nextMode(store.status.mode)); return; }
     if (e.key === "ArrowUp" && !input.value.slice(0, input.selectionStart).includes("\n") && history.length && (input.value === "" || historyAt >= 0)) {
@@ -258,6 +334,6 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
 
   return {
     focus: () => input.focus(),
-    dispose() { off(); clearTimeout(quiet); },
+    dispose() { off(); clearTimeout(quiet); clearInterval(ticker); ro.disconnect(); window.removeEventListener("jarvis-unit", applyLayout); window.removeEventListener("jarvis-widget-zoom", applyLayout); },
   };
 }

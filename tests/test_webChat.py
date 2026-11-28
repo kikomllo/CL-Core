@@ -173,4 +173,75 @@ class TestWiring:
 
     def test_the_stylesheet_exists_and_is_in_the_unit(self):
         css = read("web", "css", "27-claude-chat.css")
-        assert ".cc-assistant" in css and "var(--u)" in css
+        assert ".cc-turn" in css and ".cc-panel" in css and "var(--u)" in css
+
+
+class TestWorkbench:
+    """The panel's decisions: which steps belong to this turn, what changed, what the robot is doing, how the window is laid out."""
+
+    ITEMS = """[
+      {id: "u1", kind: "user", text: "old"}, {id: "t0", kind: "tool", name: "Read", status: "done"},
+      {id: "u2", kind: "user", text: "now"},
+      {id: "t1", kind: "tool", name: "Read", status: "done", summary: "a.py"},
+      {id: "t2", kind: "tool", name: "Edit", status: "done", input: {file_path: "a.py", old_string: "x = 1", new_string: "x = 2\\ny = 3"}},
+      {id: "t3", kind: "tool", name: "Write", status: "done", input: {file_path: "b.txt", content: "a\\nb\\nc"}},
+      {id: "t4", kind: "tool", name: "Edit", status: "error", input: {file_path: "c.py", old_string: "x", new_string: "y"}},
+      {id: "t5", kind: "tool", name: "Bash", status: "running"},
+      {id: "p1", kind: "permission", status: "pending"}
+    ]"""
+
+    def test_only_the_steps_of_this_turn_are_in_the_panel(self):
+        got = run("chat-model.js", f'M.turnSteps({self.ITEMS}).map(i => i.id)')
+        assert got == ["t1", "t2", "t3", "t4", "t5", "p1"]
+
+    def test_progress_counts_finished_steps_and_answered_permissions(self):
+        assert run("chat-model.js", f'M.stepStats(M.turnSteps({self.ITEMS}))') == {"done": 4, "total": 6}
+        assert run("chat-model.js", 'M.stepStats([{kind: "permission", status: "allowed"}, {kind: "tool", status: "running"}])') == {"done": 1, "total": 2}
+
+    def test_files_changed_count_lines_and_skip_failed_edits(self):
+        assert run("chat-model.js", f'M.fileChanges({self.ITEMS})') == [{"path": "a.py", "plus": 2, "minus": 1}, {"path": "b.txt", "plus": 3, "minus": 0}]
+
+    def test_a_file_changed_twice_is_one_line(self):
+        got = run("chat-model.js", 'M.fileChanges([{kind: "tool", name: "Edit", status: "done", input: {file_path: "a", old_string: "x", new_string: "y"}}, {kind: "tool", name: "Edit", status: "done", input: {file_path: "a", old_string: "x", new_string: "y"}}])')
+        assert got == [{"path": "a", "plus": 2, "minus": 2}]
+
+    def test_the_robot_follows_what_claude_is_doing(self):
+        def state(items, st):
+            return run("chat-model.js", f'M.robotState({items}, {{state: "{st}"}})')
+        assert state("[]", "idle") == "idle"
+        assert state('[{kind: "user"}]', "busy") == "think"
+        assert state('[{kind: "tool", status: "running"}]', "busy") == "work"
+        assert state('[{kind: "assistant", streaming: true}]', "busy") == "talk"
+        assert state('[{kind: "permission", status: "pending"}]', "busy") == "ask"
+        assert state('[{kind: "permission", status: "pending"}]', "ended") == "idle"
+        assert state('[{kind: "tool", status: "running"}]', "idle") == "idle"
+
+    def test_the_words_under_the_robot(self):
+        assert run("chat-model.js", '[M.robotText("ask", {state: "busy"}), M.robotText("idle", {state: "idle"}), M.robotText("idle", {state: "starting"}), M.robotText("idle", {state: "ended"})]') == ["Waiting for your OK", "Ready", "Starting…", "Session ended"]
+
+    def test_the_layout_follows_the_windows_size(self):
+        assert run("chat-model.js", 'M.layoutFor(900, 600)') == {"mode": "wide", "short": False, "tiny": False}
+        assert run("chat-model.js", 'M.layoutFor(760, 500)')["mode"] == "wide" and run("chat-model.js", 'M.layoutFor(759, 500)')["mode"] == "rail"
+        assert run("chat-model.js", 'M.layoutFor(520, 500)')["mode"] == "rail" and run("chat-model.js", 'M.layoutFor(519, 500)')["mode"] == "strip"
+        assert run("chat-model.js", 'M.layoutFor(360, 300)') == {"mode": "strip", "short": True, "tiny": True}
+        assert run("chat-model.js", 'M.layoutFor(900, 379)')["short"] is True and run("chat-model.js", 'M.layoutFor(900, 380)')["short"] is False
+
+
+class TestWorkbenchWiring:
+    def test_the_robot_is_the_dock_icon_drawn_in_parts(self):
+        js = read("web", "js", "robot.js")
+        for part in ("armL", "armR", "legA", "legB", "eyes"):
+            assert part in js
+        css = read("web", "css", "27-claude-chat.css")
+        for state in ("idle", "think", "work", "ask", "talk"):
+            assert f".rb-{state}" in css
+
+    def test_the_layout_modes_each_have_their_rules(self):
+        css = read("web", "css", "27-claude-chat.css")
+        assert '.cc[data-m="rail"]' in css and '.cc[data-m="strip"]' in css and '.cc[data-h="short"]' in css
+        js = read("web", "js", "claude-chat.js")
+        assert "layoutFor(w, hh)" in js and "syncOpen()" in js          # the panel opens by itself for a permission
+
+    def test_the_panel_never_sets_the_windows_minimum_size(self):
+        ui = read("web", "js", "ui.js")
+        assert '".cc-side"' in ui and '".cc-body"' in ui
