@@ -1,71 +1,102 @@
 // The Claude chat, laid out as a Workbench: the conversation on one side, and what Claude is doing (the robot, the steps of this turn, the files it changed,
-// a permission waiting for you) in a panel on the other. src/clClaudeChat.py keeps Claude Code running in its headless streaming mode and publishes the
-// conversation as items (messages, tool calls, permission requests) on jarvis/claude/chat/out; this draws them and sends what you do (a message, Stop,
-// an answer to a permission request, a mode or model change) on jarvis/claude/chat/in. Nothing depends on a terminal grid, so the window can be any size:
+// a permission waiting for you) in a panel on the other. src/clClaudeChat.py keeps Claude Code running in its headless streaming mode (one process per
+// session) and publishes the conversations as items (messages, tool calls, permission requests) on jarvis/claude/chat/out; this draws them and sends what you
+// do (a message, Stop, an answer to a permission request, a mode or model change) on jarvis/claude/chat/in. Nothing depends on a terminal grid, so the
+// window can be any size:
 //   wide (760+ design px)  the panel is a column beside the conversation;
 //   rail (520-760)         the panel folds into a thin rail (the robot, a step counter, a progress line); it opens over the conversation on a click,
 //                          and by itself when Claude needs a decision;
 //   strip (under 520)      no side column: a status bar on top, and the panel drops down from it as a drawer;
 //   short (under 380 tall) the composer shrinks to a line.
+// Several sessions can run at once, each a conversation of its own with its own robot: they are tabs above the conversation (or a list in the panel, a
+// column of robots in the rail), and a switcher in the status bar when the window is narrow. A session that needs you or finishes says so on its tab.
 import { bridge } from "./bridge.js";
 import { h } from "./ui.js";
 import { openExternal } from "./shell.js";
 import { renderMarkdown } from "./markdown.js";
 import { robotEl, setRobot } from "./robot.js";
 import { createStore, applyOps, isBusy, formatCost, ratePercent, slashMatches, toolPreview, alwaysLabel, resultSummary, historyOf, modeLabel, nextMode,
-         prettyModel, isImage, turnSteps, stepStats, fileChanges, robotState, robotText, layoutFor } from "./chat-model.js";
+         prettyModel, isImage, turnSteps, stepStats, fileChanges, robotState, robotText, layoutFor, badgeOf, stepSession, afterClose, needsYou } from "./chat-model.js";
 
 export const TOPIC_IN = "jarvis/claude/chat/in", TOPIC_OUT = "jarvis/claude/chat/out";
+export const STYLE_KEY = "jarvis.claude.sessions.v1";                // "tabs" | "list": how the sessions are shown (when the window is wide enough for either)
 const NO_ANSWER_MS = 5000;
 const LOCAL_COMMAND = { name: "terminal", description: "Open a shell terminal in this window (the >_ button goes back)" };
 const RESULT_DOM_CHARS = 6000;                                      // how much of a tool's output is put on the page (the rest is in the conversation anyway)
+const ROBOT_WORDS = { idle: "idle", think: "thinking", work: "working", ask: "needs you", talk: "answering" };
 const isStep = (i) => i && (i.kind === "tool" || i.kind === "permission");
+const readStyle = () => { try { return localStorage.getItem(STYLE_KEY) === "list" ? "list" : "tabs"; } catch { return "tabs"; } };
 
-/** `onState({ busy, text, state })` is called whenever the session's state changes (the window's title bar shows it). Returns { focus, dispose }. */
+/** `onState({ busy, text, state, more })` is called whenever the state of the session on screen changes (the window's title bar shows it); `more` is another
+ *  session that is waiting for you ({ id, title }) or null. Returns { focus, select, dispose }. */
 export function createChat(host, { onState = () => {}, onTerminal = () => {} } = {}) {
-  const store = createStore();
-  const els = new Map();                                            // item id -> its element
-  const open = new Set();                                           // steps the user opened
-  let stick = true, heard = false, history = [], historyAt = -1, draft = "", slashAt = 0, attachments = [], pinned = false, auto = false, turnStart = 0, panelQueued = false;
-  const redraw = new Map();                                         // streamed items waiting for the next frame
+  const sessions = new Map();                                       // id -> a session: its conversation and the view of it
+  const gone = new Set();                                           // ids that were closed: nothing more is drawn for them
+  let order = [], S = null;                                         // the ids in tab order; the session on screen
+  let info = { commands: [], models: [] }, speak = "auto";          // what every session shares: the CLI's commands and models, and the Voice chip
+  let heard = false, slashAt = 0, slashQuery = "", pinned = false, auto = false, panelQueued = false, renaming = false, pendingNonce = null, lastSig = "", style = readStyle();
 
   // ---------------------------------------------------------------- structure
-  const list = h("div", { class: "cc-list" });
-  const empty = h("div", { class: "cc-empty" }, robotEl(64, "idle"), h("div", { class: "cc-empty-title" }, "Claude"),
-    h("div", { class: "cc-empty-sub" }, "Ask a question or hand it a task in this project."),
-    h("div", { class: "cc-empty-keys" }, h("span", {}, "Enter ", h("i", {}, "send")), h("span", {}, "Shift+Enter ", h("i", {}, "new line")), h("span", {}, "/ ", h("i", {}, "commands")), h("span", {}, "Esc ", h("i", {}, "stop"))));
-  const scroll = h("div", { class: "cc-scroll", tabindex: "-1" }, empty, list);
-  const jump = h("button", { class: "cc-jump", type: "button", hidden: true, "aria-label": "Jump to the latest message", onclick: () => toBottom(true) }, "↓");
+  const jump = h("button", { class: "cc-jump", type: "button", hidden: true, "aria-label": "Jump to the latest message", onclick: () => toBottom(S, true) }, "↓");
+  const body = h("div", { class: "cc-body" }, jump);
   const hintBar = h("div", { class: "cc-hint", hidden: true });
 
   const input = h("textarea", { class: "cc-input", rows: "1", placeholder: "Message Claude…", "aria-label": "Message Claude", spellcheck: "false" });
-  const sendBtn = h("button", { class: "cc-send", type: "button", "aria-label": "Send", title: "Send (Enter)", onclick: () => (isBusy(store.status) && !input.value.trim() ? stop() : send()) });
+  const sendBtn = h("button", { class: "cc-send", type: "button", "aria-label": "Send", title: "Send (Enter)", onclick: () => (isBusy(S.store.status) && !input.value.trim() ? stop() : send()) });
   const slash = h("div", { class: "cc-slash", role: "listbox", hidden: true });
   const atts = h("div", { class: "cc-atts", hidden: true });
-  const modeChip = h("button", { class: "cc-chip", type: "button", title: "Permissions: how much Claude asks before acting (Shift+Tab)", onclick: () => setMode(nextMode(store.status.mode)) });
+  const modeChip = h("button", { class: "cc-chip", type: "button", title: "Permissions: how much Claude asks before acting (Shift+Tab)", onclick: () => setMode(nextMode(S.store.status.mode)) });
   const modelChip = h("button", { class: "cc-chip", type: "button", title: "Model", onclick: () => togglePop() });
   const pop = h("div", { class: "cc-pop", role: "menu", hidden: true });
-  const speakChip = h("button", { class: "cc-chip", type: "button", title: "Voice questions are always answered aloud. Auto: typed messages are answered in silence. All: typed ones are read aloud too.", onclick: () => bridge.pub(TOPIC_IN, { kind: "set_speak", mode: store.status.speak === "all" ? "auto" : "all" }) });
+  const speakChip = h("button", { class: "cc-chip", type: "button", title: "Voice questions are always answered aloud. Auto: typed messages are answered in silence. All: typed ones are read aloud too.", onclick: () => bridge.pub(TOPIC_IN, { kind: "set_speak", mode: speak === "all" ? "auto" : "all" }) });
   const usage = h("span", { class: "cc-usage" });
   const meta = h("div", { class: "cc-meta" }, modeChip, h("span", { class: "cc-modelwrap" }, modelChip, pop), speakChip, h("span", { class: "cc-spacer" }), usage);
   const dock = h("div", { class: "cc-dock" }, slash, atts, h("div", { class: "cc-compose" }, input, sendBtn), meta);
 
+  // the sessions: tabs above the conversation, a list in the panel, robots in the rail, a switcher in the status bar
+  const tabs = h("div", { class: "cc-tabs", role: "tablist", "aria-label": "Sessions", hidden: true });
+  const listEl = h("div", { class: "cc-sessions" });
+  const railEl = h("div", { class: "cc-rail" });
+  const menu = h("div", { class: "cc-smenu", role: "menu" });
+  const switcher = h("button", { class: "cc-swb", type: "button", "aria-label": "Sessions", onclick: (e) => toggleMenu(e.currentTarget) });
+
   // the status bar (narrow windows) and the panel (every size: a column, a drawer or an overlay)
-  const stripRobot = robotEl(26), stripTitle = h("span", { class: "st" }), stripSub = h("span", { class: "sm" }), stripFill = h("i");
-  const strip = h("div", { class: "cc-strip" }, stripRobot, stripTitle, stripSub, h("span", { class: "gap" }), h("span", { class: "bar3" }, stripFill),
+  const stripTitle = h("span", { class: "st" }), stripSub = h("span", { class: "sm" }), stripFill = h("i");
+  const strip = h("div", { class: "cc-strip" }, switcher, stripTitle, stripSub, h("span", { class: "gap" }), h("span", { class: "bar3" }, stripFill),
     h("button", { class: "cc-btn", type: "button", onclick: () => openPanel() }, "Steps"));
   const statRobot = robotEl(44), statTitle = h("b"), statSub = h("small"), barFill = h("i"), stepCount = h("span"), stepsEl = h("ul", { class: "cc-steps" }), filesEl = h("div", { class: "cc-files" }), sheetEl = h("div", { class: "cc-sheetwrap" });
-  const panel = h("div", { class: "cc-panel" },
+  const panel = h("div", { class: "cc-panel" }, listEl,
     h("div", { class: "cc-stat" }, statRobot, h("div", {}, statTitle, statSub), h("span", { class: "gap" }), h("button", { class: "cc-x", type: "button", "aria-label": "Close", onclick: () => closePanel() }, "✕")),
     h("div", { class: "cc-bar" }, barFill), h("div", { class: "cc-sec" }, h("span", {}, "Steps"), stepCount), stepsEl,
     h("div", { class: "cc-sec files-h" }, h("span", {}, "Files changed")), filesEl, sheetEl);
   const tabRobot = robotEl(34), tabN = h("span", { class: "n" }), tabFill = h("i");
   const tab = h("button", { class: "cc-tab", type: "button", "aria-label": "Open the activity panel", onclick: () => openPanel() }, tabRobot, tabN, h("span", { class: "v" }, tabFill));
-  const side = h("aside", { class: "cc-side" }, tab, panel);
+  const side = h("aside", { class: "cc-side" }, railEl, tab, panel);
   const scrim = h("div", { class: "cc-scrim", onclick: () => closePanel() });
   const probe = h("span", { class: "cc-probe", "aria-hidden": "true" });
-  const root = h("div", { class: "cc", "data-m": "wide", "data-h": "tall", "data-w": "ok" }, h("div", { class: "cc-main" }, strip, h("div", { class: "cc-body" }, scroll, jump), hintBar, dock), side, scrim, probe);
+  const root = h("div", { class: "cc", "data-m": "wide", "data-h": "tall", "data-w": "ok", "data-ss": style }, h("div", { class: "cc-main" }, tabs, strip, body, hintBar, dock), side, scrim, menu, probe);
   host.append(root);
+
+  /** One session: the conversation (its own store and its own scrolling list) and what the view keeps of it. */
+  function makeSession(id) {
+    const empty = h("div", { class: "cc-empty" }, robotEl(64, "idle"), h("div", { class: "cc-empty-title" }, "Claude"),
+      h("div", { class: "cc-empty-sub" }, "Ask a question or hand it a task in this project."),
+      h("div", { class: "cc-empty-keys" }, h("span", {}, "Enter ", h("i", {}, "send")), h("span", {}, "Shift+Enter ", h("i", {}, "new line")), h("span", {}, "/ ", h("i", {}, "commands")), h("span", {}, "Esc ", h("i", {}, "stop"))));
+    const list = h("div", { class: "cc-list" });
+    const scroll = h("div", { class: "cc-scroll", tabindex: "-1", hidden: true }, empty, list);
+    const s = { id, title: "New session", store: createStore(), els: new Map(), open: new Set(), redraw: new Map(), empty, list, scroll, stick: true, top: 0, history: [], historyAt: -1, recall: "",
+      text: "", attachments: [], turnStart: 0, unread: false };
+    scroll.addEventListener("scroll", () => { if (s !== S || scroll.hidden) return; s.stick = nearBottom(s); s.top = scroll.scrollTop; jump.hidden = s.stick; });
+    scroll.addEventListener("click", () => { if (!getSelection()?.toString()) input.focus(); });
+    body.insertBefore(scroll, jump);
+    return s;
+  }
+  function session(id) {
+    let s = sessions.get(id);
+    if (!s) { s = makeSession(id); sessions.set(id, s); }
+    return s;
+  }
+  S = makeSession(null); S.scroll.hidden = false;                  // until the service says which sessions there are
 
   // ---------------------------------------------------------------- layout: the panel changes shape with the window
   function applyLayout() {
@@ -73,6 +104,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
     const w = root.clientWidth / u, hh = root.clientHeight / u;
     if (!w || !hh) return;
     const l = layoutFor(w, hh);
+    if (root.dataset.m !== l.mode) closeMenu();
     root.dataset.m = l.mode; root.dataset.h = l.short ? "short" : "tall"; root.dataset.w = l.tiny ? "tiny" : "ok";
     if (l.mode === "wide") root.classList.remove("open");
     syncOpen();
@@ -80,7 +112,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
   const ro = new ResizeObserver(applyLayout);
   ro.observe(root);
   window.addEventListener("jarvis-unit", applyLayout); window.addEventListener("jarvis-widget-zoom", applyLayout);
-  const pending = () => store.items.find((i) => i.kind === "permission" && i.status === "pending");
+  const pending = () => S.store.items.find((i) => i.kind === "permission" && i.status === "pending");
   function syncOpen() {                                             // Claude needs a decision: the panel opens by itself, and closes again once it is answered
     const p = pending();
     root.classList.toggle("has-sheet", !!p);
@@ -92,9 +124,8 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
   function closePanel() { pinned = false; auto = false; root.classList.remove("open"); }
 
   // ---------------------------------------------------------------- scrolling
-  const nearBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 90;
-  function toBottom(force) { if (force) stick = true; if (stick) requestAnimationFrame(() => { scroll.scrollTop = scroll.scrollHeight; jump.hidden = true; }); }
-  scroll.addEventListener("scroll", () => { stick = nearBottom(); jump.hidden = stick; });
+  const nearBottom = (s) => s.scroll.scrollHeight - s.scroll.scrollTop - s.scroll.clientHeight < 90;
+  function toBottom(s, force) { if (force) s.stick = true; if (s.stick && s === S) requestAnimationFrame(() => { s.scroll.scrollTop = s.scroll.scrollHeight; jump.hidden = true; }); }
 
   // ---------------------------------------------------------------- the conversation
   function previewEl(name, inputObj) {
@@ -107,80 +138,84 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
     if (p.type === "code") return h("div", { class: "cc-prev" }, p.path ? h("div", { class: "cc-prev-note" }, p.path) : null, h("pre", { class: "cc-code" }, p.text));
     return h("div", { class: "cc-prev" }, h("pre", { class: "cc-code" }, p.text));
   }
-  const indexOf = (item) => store.items.findIndex((i) => i.id === item.id);
+  const indexOf = (s, item) => s.store.items.findIndex((i) => i.id === item.id);
   /** The run of tool calls and permission requests this item is in: the conversation shows one line for it ("3 steps"), the panel has the detail. */
-  function runOf(item) {
-    const items = store.items;
-    const at = indexOf(item);
+  function runOf(s, item) {
+    const items = s.store.items;
+    const at = indexOf(s, item);
     let a = at, b = at;
     while (a > 0 && isStep(items[a - 1])) a--;
     while (b < items.length - 1 && isStep(items[b + 1])) b++;
     return items.slice(a, b + 1);
   }
-  function stepRef(item) {
-    const run = runOf(item);
+  function stepRef(s, item) {
+    const run = runOf(s, item);
     if (run[0].id !== item.id) return h("div", { class: "cc-item", hidden: true });
     const asking = run.some((i) => i.kind === "permission" && i.status === "pending"), running = run.some((i) => i.kind === "tool" && i.status === "running");
     const files = fileChanges(run).length;
     const text = `${run.length} step${run.length > 1 ? "s" : ""}${files ? ` · ${files} file${files > 1 ? "s" : ""} changed` : ""}${asking ? " · waiting for you" : running ? " · working" : ""}`;
     return h("div", { class: "cc-item cc-refwrap" }, h("button", { class: `cc-ref${asking ? " ask" : ""}`, type: "button", onclick: () => openPanel() }, text, h("span", { class: "go" }, " →")));
   }
-  function assistantEl(item) {
+  function assistantEl(s, item) {
     if (!item.text && !item.streaming) return h("div", { class: "cc-item", hidden: true });          // a block that was only its [say] line
     let prev = null;
-    for (let i = indexOf(item) - 1; i >= 0; i--) { const k = store.items[i].kind; if (isStep(store.items[i]) || k === "thinking") continue; prev = k; break; }
-    const body = h("div", { class: "cc-md" });
-    body.innerHTML = renderMarkdown(item.text);
-    const el = h("div", { class: "cc-item cc-turn c", "data-streaming": item.streaming ? "1" : "0" }, prev === "assistant" ? null : h("div", { class: "lbl" }, "Claude"), body);
-    el._body = body;
+    for (let i = indexOf(s, item) - 1; i >= 0; i--) { const k = s.store.items[i].kind; if (isStep(s.store.items[i]) || k === "thinking") continue; prev = k; break; }
+    const text = h("div", { class: "cc-md" });
+    text.innerHTML = renderMarkdown(item.text);
+    const el = h("div", { class: "cc-item cc-turn c", "data-streaming": item.streaming ? "1" : "0" }, prev === "assistant" ? null : h("div", { class: "lbl" }, "Claude"), text);
+    el._body = text;
     return el;
   }
-  function build(item) {
+  function build(s, item) {
     switch (item.kind) {
       case "user": return h("div", { class: "cc-item cc-turn u" }, h("div", { class: "lbl" }, "You", item.voice ? " · by voice" : ""), h("div", { class: "txt" }, item.text, item.images ? h("span", { class: "cc-imgnote" }, ` · ${item.images} image${item.images > 1 ? "s" : ""}`) : null));
-      case "assistant": return assistantEl(item);
+      case "assistant": return assistantEl(s, item);
       case "thinking":
         if (!item.text) return item.streaming ? h("div", { class: "cc-item cc-think live" }, h("span", { class: "spin" }), h("span", {}, "thinking")) : h("div", { class: "cc-item", hidden: true });
         return h("details", { class: "cc-item cc-think" }, h("summary", {}, h("span", {}, item.streaming ? "Thinking…" : "Thought")), h("div", { class: "cc-think-text" }, item.text));
-      case "tool": case "permission": return stepRef(item);
+      case "tool": case "permission": return stepRef(s, item);
       case "notice": return h("div", { class: `cc-item cc-note ${item.level || "info"}` }, item.text);
       default: return h("div", { class: "cc-item", hidden: true });
     }
   }
-  function replace(item) {
-    const el = build(item), old = els.get(item.id);
-    if (old) old.replaceWith(el); else list.append(el);
-    els.set(item.id, el);
+  function replace(s, item) {
+    const el = build(s, item), old = s.els.get(item.id);
+    if (old) old.replaceWith(el); else s.list.append(el);
+    s.els.set(item.id, el);
   }
-  function draw(item) {
+  function draw(s, item) {
     if (!item) return;
-    const was = nearBottom();
-    const old = els.get(item.id);
+    const was = nearBottom(s);
+    const old = s.els.get(item.id);
     if (item.kind === "assistant" && old && old._body) {                    // streamed text: only its body changes, at most once a frame
       old.dataset.streaming = item.streaming ? "1" : "0";
-      redraw.set(item.id, item);
-      if (redraw.size === 1) requestAnimationFrame(() => { for (const it of redraw.values()) { const e = els.get(it.id); if (e && e._body) e._body.innerHTML = renderMarkdown(it.text); } redraw.clear(); if (stick) scroll.scrollTop = scroll.scrollHeight; });
+      s.redraw.set(item.id, item);
+      if (s.redraw.size === 1) requestAnimationFrame(() => {
+        for (const it of s.redraw.values()) { const e = s.els.get(it.id); if (e && e._body) e._body.innerHTML = renderMarkdown(it.text); }
+        s.redraw.clear();
+        if (s.stick && s === S) s.scroll.scrollTop = s.scroll.scrollHeight;
+      });
       return;
     }
-    replace(item);
-    if (isStep(item)) { const first = runOf(item)[0]; if (first.id !== item.id) replace(first); }      // the run's one line counts its steps
-    if (was || item.kind === "user") stick = true;
-    toBottom(false);
+    replace(s, item);
+    if (isStep(item)) { const first = runOf(s, item)[0]; if (first.id !== item.id) replace(s, first); }      // the run's one line counts its steps
+    if (was || item.kind === "user") s.stick = true;
+    toBottom(s, false);
   }
-  function redrawAll() {
-    list.replaceChildren(); els.clear();
-    for (const item of store.items) { const el = build(item); list.append(el); els.set(item.id, el); }
-    empty.hidden = store.items.length > 0;
-    history = historyOf(store.items);
-    stick = true; toBottom(true);
+  function redrawAll(s) {
+    s.list.replaceChildren(); s.els.clear();
+    for (const item of s.store.items) { const el = build(s, item); s.list.append(el); s.els.set(item.id, el); }
+    s.empty.hidden = s.store.items.length > 0;
+    s.history = historyOf(s.store.items);
+    s.stick = true; toBottom(s, true);
   }
 
   // ---------------------------------------------------------------- the panel: steps, files, a permission
   function stepRow(item) {
-    const perm = item.kind === "permission", isOpen = open.has(item.id);
+    const perm = item.kind === "permission", isOpen = S.open.has(item.id);
     const mark = perm ? (item.status === "pending" ? h("span", { class: "spin" }) : item.status === "allowed" ? h("span", { class: "ok" }, "✓") : h("span", { class: "bad" }, "✕"))
       : item.status === "running" ? h("span", { class: "spin" }) : item.status === "error" ? h("span", { class: "bad" }, "✕") : h("span", { class: "ok" }, "✓");
-    const head = h("button", { class: "cc-step", type: "button", "aria-expanded": String(isOpen), onclick: () => { isOpen ? open.delete(item.id) : open.add(item.id); paintPanel(); } },
+    const head = h("button", { class: "cc-step", type: "button", "aria-expanded": String(isOpen), onclick: () => { isOpen ? S.open.delete(item.id) : S.open.add(item.id); paintPanel(); } },
       mark, h("span", { class: "tn" }, perm ? "Permission" : item.name || "Tool"), h("span", { class: "sum" }, perm ? `${item.tool || ""} ${item.summary || ""}`.trim() : item.summary || ""),
       !perm && item.status !== "running" && item.result ? h("span", { class: "res" }, resultSummary(item.result)) : null);
     const detail = isOpen && !perm ? h("div", { class: "cc-step-detail" }, previewEl(item.name, item.input),
@@ -189,24 +224,24 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
   }
   function sheetFor(item) {
     const label = alwaysLabel(item.suggestions);
-    const answer = (allow, always) => bridge.pub(TOPIC_IN, { kind: "permission", request_id: item.request_id, allow, always: !!always });
+    const answer = (allow, always) => pub("permission", { request_id: item.request_id, allow, always: !!always });
     return h("div", { class: "cc-sheet" }, h("h4", {}, `${item.tool || "A tool"} ${item.summary || ""}`.trim()), h("p", {}, "Claude is asking before it does this."),
       previewEl(item.tool_name || item.tool, item.input),
       h("div", { class: "act" }, h("button", { class: "cc-btn primary", type: "button", onclick: () => answer(true, false) }, "Allow"),
         label ? h("button", { class: "cc-btn", type: "button", onclick: () => answer(true, true) }, label) : null,
         h("button", { class: "cc-btn", type: "button", onclick: () => answer(false, false) }, "Deny")));
   }
-  function elapsed() { return turnStart && isBusy(store.status) ? ` · ${Math.max(0, Math.round((Date.now() - turnStart) / 1000))}s` : ""; }
-  function subText(steps, s) {
+  function elapsed() { return S.turnStart && isBusy(S.store.status) ? ` · ${Math.max(0, Math.round((Date.now() - S.turnStart) / 1000))}s` : ""; }
+  function subText(steps, st) {
     const { total, done } = stepStats(steps);
-    return total ? `${done} of ${total} step${total > 1 ? "s" : ""}${elapsed()}` : isBusy(s) ? `Starting the task${elapsed()}` : store.items.length ? "Nothing running" : "No task running";
+    return total ? `${done} of ${total} step${total > 1 ? "s" : ""}${elapsed()}` : isBusy(st) ? `Starting the task${elapsed()}` : S.store.items.length ? "Nothing running" : "No task running";
   }
   function paintPanel() {
     panelQueued = false;
-    const s = store.status, state = robotState(store.items, s), steps = turnSteps(store.items), { total, done } = stepStats(steps), files = fileChanges(store.items), p = pending();
-    const text = robotText(state, s), pct = total ? Math.round((done / total) * 100) : 0;
-    const sub = subText(steps, s);
-    [statRobot, stripRobot, tabRobot].forEach((r) => setRobot(r, state));
+    const store = S.store, st = store.status, state = robotState(store.items, st), steps = turnSteps(store.items), { total, done } = stepStats(steps), files = fileChanges(store.items), p = pending();
+    const text = robotText(state, st), pct = total ? Math.round((done / total) * 100) : 0;
+    const sub = subText(steps, st);
+    [statRobot, tabRobot].forEach((r) => setRobot(r, state));
     statTitle.textContent = stripTitle.textContent = text; statSub.textContent = stripSub.textContent = sub;
     barFill.style.width = stripFill.style.width = `${pct}%`; tabFill.style.height = `${pct}%`; tabN.textContent = String(done); stepCount.textContent = String(total);
     tabN.hidden = !total;
@@ -215,47 +250,162 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
       : [h("div", { class: "none" }, "none yet")]));
     sheetEl.replaceChildren(...(p ? [sheetFor(p)] : []));
     syncOpen();
-    onState({ busy: isBusy(s), text: state === "ask" ? "Needs you" : isBusy(s) ? text : s.state === "idle" ? "Ready" : text, state });
+    const rows = paintSessions();
+    onState({ busy: isBusy(st), text: state === "ask" ? "Needs you" : isBusy(st) ? text : st.state === "idle" ? "Ready" : text, state, more: needsYou(rows, S.id) });
   }
   const schedulePanel = () => { if (!panelQueued) { panelQueued = true; requestAnimationFrame(paintPanel); } };
-  const ticker = setInterval(() => { if (isBusy(store.status)) statSub.textContent = stripSub.textContent = subText(turnSteps(store.items), store.status); }, 1000);      // the seconds of the task keep counting
+  const ticker = setInterval(() => { if (isBusy(S.store.status)) statSub.textContent = stripSub.textContent = subText(turnSteps(S.store.items), S.store.status); }, 1000);      // the seconds of the task keep counting
+
+  // ---------------------------------------------------------------- the sessions: tabs, a list, robots, a switcher
+  const badgeEl = (b, short) => (b === "ask" ? h("span", { class: `b ask${short ? " short" : ""}`, title: "Needs you" }, short ? "!" : "Needs you")
+    : b === "work" ? h("span", { class: "b" }, h("span", { class: "spin" })) : b === "done" ? h("span", { class: "b done", title: "Finished" }) : null);
+  function rowsOf() {
+    return order.map((id) => sessions.get(id)).filter(Boolean).map((s) => ({ id: s.id, title: s.title, robot: robotState(s.store.items, s.store.status), badge: badgeOf(s.store, s.unread) }));
+  }
+  /** Draws the tabs, the list, the rail and the switcher (only when something about them changed). Returns the rows. */
+  function paintSessions(force) {
+    const rows = rowsOf(), at = S.id;
+    const sig = JSON.stringify([rows, at, style]);
+    if (renaming || (sig === lastSig && !force)) return rows;
+    lastSig = sig;
+    tabs.hidden = !rows.length;
+    tabs.replaceChildren(...rows.map((r) => h("button", { class: "s-tab", type: "button", role: "tab", "data-sid": r.id, "aria-selected": String(r.id === at), title: r.title, onclick: () => show(r.id) },
+      robotEl(18, r.robot), h("span", { class: "t" }, r.title), badgeEl(r.badge, true),
+      h("span", { class: "x", role: "button", "aria-label": `Close ${r.title}`, title: "Close (Alt+W)", onclick: (e) => { e.stopPropagation(); closeSession(r.id); } }, "✕"))),
+      h("button", { class: "s-new", type: "button", title: "New session (Alt+N)", "aria-label": "New session", onclick: () => newSession() }, "+"),
+      h("button", { class: "s-style", type: "button", title: "Show the sessions as a list in the panel", "aria-label": "Show the sessions as a list", onclick: () => setStyle("list") }, "☰"));
+    listEl.replaceChildren(h("div", { class: "hd" }, h("span", {}, "Sessions"), h("span", { class: "hd-act" },
+      h("button", { type: "button", onclick: () => newSession() }, "+ New"), h("button", { type: "button", title: "Show the sessions as tabs", onclick: () => setStyle("tabs") }, "Tabs"))),
+      ...rows.map((r) => h("button", { class: "row-s", type: "button", "data-sid": r.id, "aria-selected": String(r.id === at), onclick: () => show(r.id) },
+        robotEl(22, r.robot), h("span", { class: "t" }, r.title, h("small", {}, ROBOT_WORDS[r.robot] || "")), badgeEl(r.badge))));
+    railEl.replaceChildren(...rows.map((r) => h("button", { class: "rs", type: "button", "data-sid": r.id, "aria-selected": String(r.id === at), title: r.title, onclick: () => show(r.id) },
+      robotEl(26, r.robot), r.badge === "ask" ? h("span", { class: "b ask short" }, "!") : badgeEl(r.badge, true))), h("button", { class: "plus", type: "button", "aria-label": "New session", title: "New session (Alt+N)", onclick: () => newSession() }, "+"));
+    const cur = rows.find((r) => r.id === at) || rows[0];
+    switcher.replaceChildren(robotEl(18, cur ? cur.robot : "idle"), h("span", { class: "t" }, cur ? cur.title : "Claude"), h("span", { class: "n" }, String(rows.length || 1)),
+      rows.some((r) => r.id !== at && r.badge === "ask") ? h("span", { class: "b ask short" }, "!") : null, " ▾");
+    const sel = tabs.querySelector('[aria-selected="true"]');
+    if (sel && tabs.scrollWidth > tabs.clientWidth) sel.scrollIntoView({ block: "nearest", inline: "nearest" });
+    return rows;
+  }
+  function setStyle(next) {
+    style = next; root.dataset.ss = next; lastSig = "";
+    try { localStorage.setItem(STYLE_KEY, next); } catch { /* a private window: it is simply not remembered */ }
+    paintSessions(true);
+  }
+  function toggleMenu(anchor) {
+    if (menu.classList.contains("on")) { closeMenu(); return; }
+    const rows = rowsOf(), at = S.id;
+    menu.replaceChildren(h("div", { class: "cap" }, "Sessions"),
+      ...rows.map((r) => h("button", { class: "row-s", type: "button", role: "menuitem", "aria-selected": String(r.id === at), onclick: () => { closeMenu(); show(r.id); } }, robotEl(22, r.robot), h("span", { class: "t" }, r.title), badgeEl(r.badge))),
+      h("div", { class: "sep" }), h("button", { class: "row-s", type: "button", role: "menuitem", onclick: () => { closeMenu(); newSession(); } }, h("span", { class: "t" }, "＋ New session")),
+      h("div", { class: "sep" }), h("div", { class: "keys" }, h("kbd", {}, "Alt"), "+", h("kbd", {}, "N"), " new · ", h("kbd", {}, "Alt"), "+", h("kbd", {}, "W"), " close", h("br"),
+        h("kbd", {}, "Alt"), "+", h("kbd", {}, "←"), h("kbd", {}, "→"), " switch · ", h("kbd", {}, "Alt"), "+", h("kbd", {}, "1-9"), " jump"));
+    const a = anchor.getBoundingClientRect(), r = root.getBoundingClientRect();
+    menu.style.left = `${Math.max(6, Math.min(a.left - r.left, r.width - menu.offsetWidth - 6))}px`; menu.style.top = `${a.bottom - r.top + 4}px`;
+    menu.classList.add("on");
+    menu.style.left = `${Math.max(6, Math.min(a.left - r.left, r.width - menu.offsetWidth - 6))}px`;
+  }
+  function closeMenu() { menu.classList.remove("on"); }
+  document.addEventListener("pointerdown", (e) => { if (menu.classList.contains("on") && !menu.contains(e.target) && !switcher.contains(e.target)) closeMenu(); });
+
+  function beginRename(host, id) {
+    const s = sessions.get(id);
+    if (!s || renaming) return;
+    renaming = true;
+    const field = h("input", { value: s.title, "aria-label": "Session name", maxlength: "60" }), label = host.querySelector(".t");
+    label.replaceWith(field); field.focus(); field.select();
+    const done = (ok) => { if (!renaming) return; renaming = false; if (ok && field.value.trim() && field.value.trim() !== s.title) pub("rename", { sid: id, title: field.value.trim() }, true); paintSessions(true); };
+    field.addEventListener("blur", () => done(true));
+    field.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); done(true); } if (e.key === "Escape") done(false); e.stopPropagation(); });
+  }
+  root.addEventListener("dblclick", (e) => { const t = e.target.closest && e.target.closest(".s-tab .t, .row-s .t"); const host = t && t.closest("[data-sid]"); if (host) beginRename(host, host.dataset.sid); });
+
+  /** Puts a session on screen: its conversation, its draft in the composer, its panel. */
+  function show(id) {
+    const s = sessions.get(id);
+    if (!s || s === S) { if (s) input.focus(); return; }
+    const prev = S;
+    prev.text = input.value;
+    if (prev.id === null) s.text = prev.text;                        // what was typed before the service answered goes with you
+    S = s; s.unread = false;
+    if (prev.id === null) prev.scroll.remove();                      // the empty page shown before the service answered
+    for (const x of sessions.values()) x.scroll.hidden = x !== s;
+    input.value = s.text; slashQuery = ""; slash.hidden = true; pop.hidden = true; autosize(); paintAtts();
+    jump.hidden = s.stick;
+    requestAnimationFrame(() => { s.scroll.scrollTop = s.stick ? s.scroll.scrollHeight : s.top; });
+    bridge.pub(TOPIC_IN, { kind: "select", sid: id });
+    paintStatus(); paintPanel(); paintSessions(true);
+    input.focus();
+  }
+  const newSession = () => { pendingNonce = `n${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`; bridge.pub(TOPIC_IN, { kind: "new", nonce: pendingNonce }); };
+  const closeSession = (id) => bridge.pub(TOPIC_IN, { kind: "close", sid: id });
+  /** The sessions the service says there are (their titles, which one the window should open on, a new one asked for here, one closed). */
+  function onSessions(op) {
+    const before = order;
+    order = (op.list || []).map((x) => x.id);
+    for (const x of op.list || []) { const s = session(x.id); s.title = x.title || s.title; }
+    if (op.closed) {
+      gone.add(op.closed);
+      const s = sessions.get(op.closed);
+      if (s) {
+        const next = S === s ? afterClose(before, op.closed) : null;
+        if (S === s) { s.scroll.remove(); sessions.delete(op.closed); S = makeSession(null); S.scroll.hidden = false; }      // (replaced at once by the next one)
+        else { s.scroll.remove(); sessions.delete(op.closed); }
+        if (next && sessions.has(next)) show(next);
+      }
+    }
+    if (S.id === null && order.length) show(order.includes(op.selected) ? op.selected : order[0]);
+    if (op.created && op.nonce && op.nonce === pendingNonce) { pendingNonce = null; show(op.created); }
+    lastSig = "";
+  }
 
   // ---------------------------------------------------------------- status, chips
   function paintStatus() {
-    const s = store.status, busy = isBusy(s);
+    const st = S.store.status, busy = isBusy(st);
     root.classList.toggle("busy", busy);
     sendBtn.classList.toggle("stop", busy && !input.value.trim());
     sendBtn.title = busy && !input.value.trim() ? "Stop (Esc)" : "Send (Enter)";
     sendBtn.setAttribute("aria-label", sendBtn.title.split(" ")[0]);
-    modeChip.textContent = modeLabel(s.mode);
-    modeChip.dataset.mode = s.mode || "";
-    modelChip.textContent = `${prettyModel(s.model) || "Model"} ▾`;
-    speakChip.textContent = s.speak === "all" ? "Voice: all" : "Voice: auto";
-    const rate = ratePercent(s.rate), cost = formatCost(s.cost);
+    modeChip.textContent = modeLabel(st.mode);
+    modeChip.dataset.mode = st.mode || "";
+    modelChip.textContent = `${prettyModel(st.model) || "Model"} ▾`;
+    speakChip.textContent = speak === "all" ? "Voice: all" : "Voice: auto";
+    const rate = ratePercent(st.rate), cost = formatCost(st.cost);
     usage.textContent = [rate != null ? `${rate}% of the 5h limit` : "", cost].filter(Boolean).join(" · ");
     schedulePanel();
   }
   function paintPop() {
-    pop.replaceChildren(...(store.info.models || []).map((m) => h("button", { class: "cc-pop-item", type: "button", role: "menuitem", onclick: () => { bridge.pub(TOPIC_IN, { kind: "set_model", model: m.value }); pop.hidden = true; } },
+    pop.replaceChildren(...(info.models || []).map((m) => h("button", { class: "cc-pop-item", type: "button", role: "menuitem", onclick: () => { pub("set_model", { model: m.value }); pop.hidden = true; } },
       h("b", {}, m.name), h("span", {}, m.description))));
   }
   // a menu above the composer is as tall as the room above it, never taller than the window: it scrolls instead
   const fitMenu = (el) => { el.style.setProperty("--room", `${Math.max(72, dock.offsetTop - 10)}px`); };
   function togglePop() { if (!pop.hidden) { pop.hidden = true; return; } paintPop(); pop.hidden = !pop.children.length; if (!pop.hidden) fitMenu(pop); }
   document.addEventListener("pointerdown", (e) => { if (!pop.hidden && !pop.parentElement.contains(e.target)) pop.hidden = true; });
-  const setMode = (mode) => bridge.pub(TOPIC_IN, { kind: "set_mode", mode });
+  /** A message to the service about the session on screen (a message for no session in particular, before the service has said which there are, goes to its selected one). */
+  function pub(kind, extra = {}, ownSid = false) { bridge.pub(TOPIC_IN, { kind, ...(!ownSid && S.id ? { sid: S.id } : {}), ...extra }); }
+  const setMode = (mode) => pub("set_mode", { mode });
 
   // ---------------------------------------------------------------- the service
   const off = bridge.on(TOPIC_OUT, (m) => {
     if (!m || !Array.isArray(m.ops)) return;
     heard = true; hintBar.hidden = true;
-    for (const c of applyOps(store, m.ops)) {
-      if (c.type === "reset") { redrawAll(); paintStatus(); }
-      else if (c.type === "item") {
-        empty.hidden = true; draw(c.item);
-        if (c.item.kind === "user") { history = historyOf(store.items); if (c.isNew) turnStart = Date.now(); }
-      } else if (c.type === "status") paintStatus();
-      else if (c.type === "info") paintSlash();
+    for (const op of m.ops) {
+      if (op.op === "sessions") onSessions(op);
+      else if (op.op === "info") { info = { commands: [], models: [], ...op.info }; paintSlash(); }
+      else if (op.op === "settings") { speak = op.speak === "all" ? "all" : "auto"; paintStatus(); }
+      else if (op.sid && !gone.has(op.sid)) {
+        const s = session(op.sid), wasBusy = isBusy(s.store.status);
+        for (const c of applyOps(s.store, [op])) {
+          if (c.type === "reset") redrawAll(s);
+          else if (c.type === "item") {
+            s.empty.hidden = true; draw(s, c.item);
+            if (c.item.kind === "user") { s.history = historyOf(s.store.items); if (c.isNew) s.turnStart = Date.now(); }
+          }
+        }
+        if (wasBusy && !isBusy(s.store.status) && s !== S) s.unread = true;          // it finished while you were looking at another
+        if (s === S && op.op === "status") paintStatus();
+      }
     }
     schedulePanel();
   });
@@ -268,19 +418,18 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
   function autosize() { input.style.height = "auto"; input.style.height = `${Math.min(input.scrollHeight, parseFloat(getComputedStyle(input).lineHeight || 20) * 9)}px`; }
   function send() {
     const text = input.value.trim();
-    if (!text && !attachments.length) return;
+    if (!text && !S.attachments.length) return;
     if (text.toLowerCase() === "/terminal") { input.value = ""; slashQuery = ""; autosize(); paintSlash(); onTerminal(); return; }      // a local command: never sent to Claude
-    bridge.pub(TOPIC_IN, { kind: "send", text, images: attachments.map((a) => ({ media_type: a.media_type, data: a.data })) });
-    input.value = ""; slashQuery = ""; attachments = []; paintAtts(); historyAt = -1; draft = ""; autosize(); paintSlash(); paintStatus();
-    stick = true; toBottom(true);
+    pub("send", { text, images: S.attachments.map((a) => ({ media_type: a.media_type, data: a.data })) });
+    input.value = ""; slashQuery = ""; S.attachments = []; paintAtts(); S.historyAt = -1; S.recall = ""; autosize(); paintSlash(); paintStatus();
+    S.stick = true; toBottom(S, true);
   }
-  const stop = () => bridge.pub(TOPIC_IN, { kind: "interrupt" });
+  const stop = () => pub("interrupt");
 
   // The slash menu follows what was TYPED (slashQuery); arrowing through it writes the highlighted command into the text bar as a preview, without changing
   // the list, and keeps the highlighted line in view. Enter or Tab completes it ("/compact "), Escape puts back what was typed, a click completes too.
-  let slashQuery = "";
   function paintSlash() {
-    const found = slashMatches([...store.info.commands, LOCAL_COMMAND], slashQuery, 200);
+    const found = slashMatches([...info.commands, LOCAL_COMMAND], slashQuery, 200);
     slashAt = Math.min(slashAt, Math.max(found.length - 1, 0));
     slash.hidden = !found.length;
     slash.replaceChildren(...found.map((c, i) => h("button", { class: "cc-slash-item", type: "button", role: "option",
@@ -296,38 +445,51 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
 
   input.addEventListener("input", () => { slashQuery = input.value; slashAt = 0; autosize(); paintSlash(); paintStatus(); });
   input.addEventListener("keydown", (e) => {
-    const menu = !slash.hidden && slash._found && slash._found.length;
-    if (menu && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+    const menuOpen = !slash.hidden && slash._found && slash._found.length;
+    if (menuOpen && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       e.preventDefault();
       slashAt = (slashAt + (e.key === "ArrowDown" ? 1 : slash._found.length - 1)) % slash._found.length;
       markSlash(true); input.value = `/${slash._found[slashAt].name}`; autosize();
       return;
     }
-    if (menu && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) { e.preventDefault(); pick(slash._found[slashAt]); return; }
-    if (e.key === "Escape") { e.preventDefault(); if (menu) { slash.hidden = true; input.value = slashQuery; autosize(); } else if (isBusy(store.status)) stop(); else closePanel(); return; }
+    if (menuOpen && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) { e.preventDefault(); pick(slash._found[slashAt]); return; }
+    if (e.key === "Escape") { e.preventDefault(); if (menuOpen) { slash.hidden = true; input.value = slashQuery; autosize(); } else if (isBusy(S.store.status)) stop(); else closePanel(); return; }
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); return; }
-    if (e.key === "Tab" && e.shiftKey) { e.preventDefault(); setMode(nextMode(store.status.mode)); return; }
-    if (e.key === "ArrowUp" && !input.value.slice(0, input.selectionStart).includes("\n") && history.length && (input.value === "" || historyAt >= 0)) {
+    if (e.key === "Tab" && e.shiftKey) { e.preventDefault(); setMode(nextMode(S.store.status.mode)); return; }
+    if (e.key === "ArrowUp" && !input.value.slice(0, input.selectionStart).includes("\n") && S.history.length && (input.value === "" || S.historyAt >= 0)) {
       e.preventDefault();
-      if (historyAt < 0) draft = input.value;
-      historyAt = Math.min(historyAt + 1, history.length - 1); input.value = history[historyAt]; autosize(); return;
+      if (S.historyAt < 0) S.recall = input.value;
+      S.historyAt = Math.min(S.historyAt + 1, S.history.length - 1); input.value = S.history[S.historyAt]; autosize(); return;
     }
-    if (e.key === "ArrowDown" && historyAt >= 0 && !input.value.slice(input.selectionEnd).includes("\n")) {
+    if (e.key === "ArrowDown" && S.historyAt >= 0 && !input.value.slice(input.selectionEnd).includes("\n")) {
       e.preventDefault();
-      historyAt -= 1; input.value = historyAt < 0 ? draft : history[historyAt]; autosize();
+      S.historyAt -= 1; input.value = S.historyAt < 0 ? S.recall : S.history[S.historyAt]; autosize();
     }
+  });
+
+  // sessions from the keyboard: Alt+N a new one, Alt+W closes this one, Alt+Left/Right the neighbour, Alt+1..9 jumps
+  root.addEventListener("keydown", (e) => {
+    if (!e.altKey || e.ctrlKey || e.metaKey || renaming) return;
+    const digit = /^Digit([1-9])$/.exec(e.code);
+    if (e.code === "KeyN") newSession();
+    else if (e.code === "KeyW") { if (S.id) closeSession(S.id); }
+    else if (e.code === "ArrowLeft" || e.code === "ArrowRight") { const to = stepSession(order, S.id, e.code === "ArrowRight" ? 1 : -1); if (to) show(to); }
+    else if (digit) { const to = order[Number(digit[1]) - 1]; if (to) show(to); }
+    else return;
+    e.preventDefault();
   });
 
   // pictures: pasted or dropped, shown as thumbnails, sent with the message
   function paintAtts() {
-    atts.hidden = !attachments.length;
-    atts.replaceChildren(...attachments.map((a, i) => h("span", { class: "cc-att" }, h("img", { src: a.url, alt: a.name }), h("button", { type: "button", "aria-label": "Remove", onclick: () => { attachments.splice(i, 1); paintAtts(); } }, "×"))));
+    atts.hidden = !S.attachments.length;
+    atts.replaceChildren(...S.attachments.map((a, i) => h("span", { class: "cc-att" }, h("img", { src: a.url, alt: a.name }), h("button", { type: "button", "aria-label": "Remove", onclick: () => { S.attachments.splice(i, 1); paintAtts(); } }, "×"))));
   }
   function attach(files) {
+    const to = S;                                                   // a picture belongs to the session it was dropped on, even if you switch before it is read
     for (const file of files) {
       if (!isImage(file)) continue;
       const reader = new FileReader();
-      reader.onload = () => { const url = String(reader.result); attachments.push({ media_type: file.type, data: url.slice(url.indexOf(",") + 1), url, name: file.name || "image" }); paintAtts(); };
+      reader.onload = () => { const url = String(reader.result); to.attachments.push({ media_type: file.type, data: url.slice(url.indexOf(",") + 1), url, name: file.name || "image" }); if (to === S) paintAtts(); };
       reader.readAsDataURL(file);
     }
   }
@@ -345,10 +507,10 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
       navigator.clipboard?.writeText(code).then(() => { copy.textContent = "Copied"; setTimeout(() => { copy.textContent = "Copy"; }, 1200); }).catch(() => {});
     }
   });
-  scroll.addEventListener("click", () => { if (!getSelection()?.toString()) input.focus(); });
 
   return {
     focus: () => input.focus(),
+    select: (id) => show(id),
     dispose() { off(); clearTimeout(quiet); clearInterval(ticker); ro.disconnect(); window.removeEventListener("jarvis-unit", applyLayout); window.removeEventListener("jarvis-widget-zoom", applyLayout); },
   };
 }

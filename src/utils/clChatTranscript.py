@@ -46,7 +46,7 @@ def _result_text(content: Any) -> str:
 class ChatTranscript:
     def __init__(self) -> None:
         self.items: List[Dict[str, Any]] = []
-        self.status: Dict[str, Any] = {"state": "idle", "model": None, "mode": None, "session_id": None, "cost": 0.0, "rate": None, "speak": "auto"}
+        self.status: Dict[str, Any] = {"state": "idle", "model": None, "mode": None, "session_id": None, "cost": 0.0, "rate": None}
         self._by_id: Dict[str, Dict[str, Any]] = {}
         self._blocks: Dict[Any, str] = {}          # (message id, block index) -> item id: ties a streamed block to its final one
         self._final_seen: Dict[str, int] = {}      # message id -> how many of its blocks have arrived whole

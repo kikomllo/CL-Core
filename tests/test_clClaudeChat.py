@@ -62,7 +62,8 @@ class TestAttach:
         assert len(svc.sessions) == 1 and svc.sessions[0].alive
         assert svc.sessions[0].controls[0][0] == "initialize"           # the slash commands, the models and the account are asked for at once
         ops = last_ops(svc)
-        assert ops[0]["op"] == "reset" and ops[0]["items"] == [] and ops[1]["op"] == "info"
+        assert ops[0]["op"] == "reset" and ops[0]["sid"] == "s1" and ops[0]["items"] == []
+        assert [o["op"] for o in ops[1:]] == ["sessions", "info", "settings"] and ops[1]["list"] == [{"id": "s1", "title": "New session"}] and ops[1]["selected"] == "s1" and ops[3]["speak"] == "auto"
 
     def test_the_info_from_the_cli_reaches_the_window(self, svc):
         say(svc, kind="attach")
@@ -71,7 +72,7 @@ class TestAttach:
             "models": [{"value": "opus", "displayName": "Opus", "description": "best"}],
             "account": {"subscriptionType": "Claude Pro"}, "current_permission_mode": "default", "claude_code_version": "2.1"}}})
         svc.flush()
-        info = next(o["info"] for o in last_ops(svc) if o["op"] == "info")
+        info = [o["info"] for t, m in svc.sent if t == "jarvis/claude/chat/out" for o in m["ops"] if o["op"] == "info"][-1]          # (the flush timer may have split the burst)
         assert info["commands"][0] == {"name": "compact", "description": "d", "hint": "[x]"} and info["models"][0]["name"] == "Opus"
         assert info["account"] == "Claude Pro"
 
@@ -189,10 +190,11 @@ class TestPublishing:
     def test_a_burst_of_streamed_text_goes_out_as_one_message_with_the_last_state(self):
         sent = []
         service = ClaudeChatService(lambda t, p, retain=False: sent.append(json.loads(p)), lambda *a, **k: FakeSession(*a, **k), flush_s=10)
-        service._queue([{"op": "upsert", "item": {"id": "a", "text": "H"}}])
-        service._queue([{"op": "upsert", "item": {"id": "a", "text": "He"}}, {"op": "upsert", "item": {"id": "b", "text": "x"}}])
+        conv = service._conv(None)
+        service._queue(conv, [{"op": "upsert", "item": {"id": "a", "text": "H"}}])
+        service._queue(conv, [{"op": "upsert", "item": {"id": "a", "text": "He"}}, {"op": "upsert", "item": {"id": "b", "text": "x"}}])
         service.flush()
-        assert len(sent) == 1 and sent[0]["ops"] == [{"op": "upsert", "item": {"id": "a", "text": "He"}}, {"op": "upsert", "item": {"id": "b", "text": "x"}}]
+        assert len(sent) == 1 and sent[0]["ops"] == [{"op": "upsert", "sid": "s1", "item": {"id": "a", "text": "He"}}, {"op": "upsert", "sid": "s1", "item": {"id": "b", "text": "x"}}]
 
 
 class _Silent:
@@ -300,19 +302,19 @@ class TestVoice:
 
     def test_a_typed_message_is_answered_in_silence_by_default(self, svc):
         say(svc, kind="send", text="what time is it")
-        assert svc.transcript.status["speak"] == "auto"
+        assert svc.speak == "auto"
         assert self.answer(svc) == []
 
     def test_all_reads_the_typed_ones_aloud_too(self, svc):
         say(svc, kind="set_speak", mode="all")
         say(svc, kind="send", text="what time is it")
-        assert svc.transcript.status["speak"] == "all" and len(self.answer(svc)) == 1
+        assert svc.speak == "all" and len(self.answer(svc)) == 1
 
     def test_the_old_form_of_the_message_still_works_and_nonsense_is_ignored(self, svc):
         say(svc, kind="set_speak", on=True)
-        assert svc.transcript.status["speak"] == "all"
+        assert svc.speak == "all"
         say(svc, kind="set_speak", mode="off")
-        assert svc.transcript.status["speak"] == "all"                    # there is no off: a voice question must be answered
+        assert svc.speak == "all"                    # there is no off: a voice question must be answered
 
     def test_a_failed_turn_is_not_read_aloud(self, svc):
         self.ask(svc, text="what time is it")
@@ -358,3 +360,146 @@ class TestSpokenSummary:
         assert find_say("a\n[say] one\nb\n[say]   two  ") == "two" and find_say("nothing") is None and find_say("[say]   ") is None
         assert hide_say("text\n[say] spoken") == "text" and hide_say("text\n[sa") == "text" and hide_say("a [say] inline stays") == "a [say] inline stays"
         assert short_spoken("Short one.") == "Short one."
+
+
+def new(svc, nonce="n1"):
+    say(svc, kind="new", nonce=nonce)
+    return svc.order[-1]
+
+
+class TestSessions:
+    """Several conversations at once: each has its own process, transcript, model and mode, and keeps working while another is on screen."""
+
+    def test_a_new_session_is_empty_and_announced_with_the_nonce_it_was_asked_with(self, svc):
+        sid = new(svc, "mine")
+        ops = [o for m in svc.sent for o in m[1]["ops"]]
+        assert sid == "s2" and svc.order == ["s1", "s2"]
+        assert {"op": "sessions", "list": [{"id": "s1", "title": "New session"}, {"id": "s2", "title": "New session"}], "created": "s2", "nonce": "mine"} in ops
+        assert any(o["op"] == "reset" and o["sid"] == "s2" and o["items"] == [] for o in ops)
+        assert svc.sessions == []                                          # no process until something is said in it
+
+    def test_each_session_has_its_own_process_and_conversation(self, svc):
+        say(svc, kind="send", sid="s1", text="one")
+        s2 = new(svc)
+        say(svc, kind="send", sid=s2, text="two")
+        assert len(svc.sessions) == 2 and svc.sessions[0].sent == [("one", [])] and svc.sessions[1].sent == [("two", [])]
+        assert [i["text"] for i in svc.convs["s1"].transcript.items] == ["one"] and [i["text"] for i in svc.convs["s2"].transcript.items] == ["two"]
+
+    def test_the_ops_of_a_session_carry_its_id(self, svc):
+        s2 = new(svc)
+        say(svc, kind="send", sid=s2, text="hello")
+        ops = [o for m in svc.sent for o in m[1]["ops"] if o["op"] == "upsert"]
+        assert ops and all(o["sid"] == s2 for o in ops)
+
+    def test_a_session_keeps_working_in_the_background(self, svc):
+        say(svc, kind="send", sid="s1", text="long task")
+        s2 = new(svc)
+        say(svc, kind="select", sid=s2)
+        svc.sessions[0].on_event({"type": "assistant", "message": {"id": "m", "content": [{"type": "text", "text": "still going"}]}})
+        svc.flush()
+        assert [i["text"] for i in svc.convs["s1"].transcript.items if i["kind"] == "assistant"] == ["still going"]
+        ups = [o for m in svc.sent for o in m[1]["ops"] if o["op"] == "upsert" and o["item"]["kind"] == "assistant"]
+        assert ups[-1]["sid"] == "s1"
+
+    def test_a_session_is_named_after_its_first_message(self, svc):
+        say(svc, kind="send", text="Add a rewind voice command to the Spotify module")
+        assert svc.convs["s1"].title == "Add a rewind voice comman…"
+        say(svc, kind="send", text="and a second message")
+        assert svc.convs["s1"].title == "Add a rewind voice comman…"          # only the first one names it
+        say(svc, kind="rename", sid="s1", title="Spotify rewind")
+        assert svc.convs["s1"].title == "Spotify rewind"
+        say(svc, kind="rename", sid="s1", title="   ")
+        assert svc.convs["s1"].title == "Spotify rewind"
+
+    def test_a_voice_question_goes_to_the_session_that_was_last_selected(self, svc):
+        s2 = new(svc)
+        say(svc, kind="select", sid=s2)
+        svc.handle("jarvis/claude/question", json.dumps({"text": "what time is it"}))
+        assert [i["text"] for i in svc.convs[s2].transcript.items] == ["what time is it"] and svc.convs["s1"].transcript.items == []
+
+    def test_a_message_without_an_id_goes_to_the_selected_session(self, svc):
+        s2 = new(svc)
+        say(svc, kind="select", sid=s2)
+        say(svc, kind="send", text="hi")
+        assert svc.convs[s2].transcript.items and not svc.convs["s1"].transcript.items
+
+    def test_closing_a_session_stops_its_process_and_selects_a_neighbour(self, svc):
+        say(svc, kind="send", sid="s1", text="a")
+        s2 = new(svc)
+        say(svc, kind="send", sid=s2, text="b")
+        say(svc, kind="select", sid="s1")
+        say(svc, kind="close", sid="s1")
+        assert not svc.sessions[0].alive and svc.order == [s2] and svc.selected == s2
+        ops = [o for m in svc.sent for o in m[1]["ops"]]
+        assert any(o["op"] == "sessions" and o.get("closed") == "s1" for o in ops)
+
+    def test_closing_the_last_session_opens_an_empty_one(self, svc):
+        say(svc, kind="close", sid="s1")
+        assert len(svc.order) == 1 and svc.order[0] != "s1" and svc.selected == svc.order[0]
+
+    def test_the_end_of_a_closed_sessions_process_is_not_an_error_anywhere(self, svc):
+        say(svc, kind="send", sid="s1", text="a")
+        s2 = new(svc)
+        old = svc.sessions[0]
+        say(svc, kind="close", sid="s1")
+        old.on_exit(0)
+        assert all(i["kind"] != "notice" for i in svc.convs[s2].transcript.items)
+
+    def test_clear_starts_only_that_session_over(self, svc):
+        say(svc, kind="send", sid="s1", text="keep me")
+        s2 = new(svc)
+        say(svc, kind="send", sid=s2, text="one")
+        say(svc, kind="send", sid=s2, text="/clear")
+        assert svc.convs["s1"].transcript.items and svc.convs[s2].transcript.items == []
+        assert svc.sessions[0].alive and not svc.sessions[1].alive and len(svc.sessions) == 3
+
+    def test_permissions_and_interrupts_reach_the_right_process(self, svc):
+        say(svc, kind="send", sid="s1", text="a")
+        s2 = new(svc)
+        say(svc, kind="send", sid=s2, text="b")
+        svc.sessions[1].on_event({"type": "control_request", "request_id": "R9", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "ls"}}})
+        say(svc, kind="permission", sid=s2, request_id="R9", allow=True)
+        assert svc.sessions[1].answers and not svc.sessions[0].answers
+        say(svc, kind="interrupt", sid="s1")
+        assert ("interrupt", {}) in svc.sessions[0].controls and ("interrupt", {}) not in svc.sessions[1].controls
+
+    def test_the_model_and_mode_are_per_session_and_the_last_choice_starts_the_next_one(self, svc):
+        say(svc, kind="set_model", sid="s1", model="sonnet")
+        say(svc, kind="set_mode", sid="s1", mode="plan")
+        s2 = new(svc)
+        assert svc.convs[s2].model == "sonnet" and svc.convs[s2].mode == "plan"
+        say(svc, kind="set_mode", sid=s2, mode="acceptEdits")
+        assert svc.convs["s1"].mode == "plan" and svc.convs[s2].mode == "acceptEdits"
+
+    def test_the_commands_and_models_are_asked_for_once_not_by_every_session(self, svc):
+        say(svc, kind="attach")
+        s2 = new(svc)
+        say(svc, kind="send", sid=s2, text="hi")
+        asked = [c for s in svc.sessions for c in s.controls if c[0] == "initialize"]
+        assert len(asked) == 1
+
+    def test_a_window_that_opens_later_gets_every_session(self, svc):
+        say(svc, kind="send", sid="s1", text="first")
+        s2 = new(svc)
+        say(svc, kind="send", sid=s2, text="second")
+        say(svc, kind="attach")
+        ops = last_ops(svc)
+        resets = {o["sid"]: [i["text"] for i in o["items"]] for o in ops if o["op"] == "reset"}
+        assert resets == {"s1": ["first"], s2: ["second"]} and ops[2]["op"] == "sessions"
+
+    def test_a_dead_process_in_one_session_does_not_touch_the_others(self, svc):
+        say(svc, kind="send", sid="s1", text="a")
+        s2 = new(svc)
+        say(svc, kind="send", sid=s2, text="b")
+        svc.sessions[0].alive = False
+        svc.sessions[0].on_exit(1)
+        assert svc.convs["s1"].transcript.status["state"] == "ended" and svc.convs[s2].transcript.status["state"] == "busy"
+
+    def test_a_new_session_starts_with_the_model_and_mode_in_use_and_shows_them(self, svc):
+        say(svc, kind="send", sid="s1", text="hi")
+        svc.sessions[0].on_event({"type": "system", "subtype": "init", "model": "claude-sonnet-5-5", "session_id": "x"})
+        svc.sessions[0].on_event({"type": "control_response", "response": {"subtype": "success", "request_id": "REQ-initialize", "response": {"current_permission_mode": "default"}}})
+        s2 = new(svc)
+        status = svc.convs[s2].transcript.status
+        assert status["model"] == "claude-sonnet-5-5" and status["mode"] == "default"
+        assert svc.convs[s2].model == "claude-sonnet-5-5"

@@ -160,3 +160,27 @@ export const robotText = (state, status) => (status.state === "starting" ? "Star
 export function layoutFor(w, h) {
   return { mode: w >= 760 ? "wide" : w >= 520 ? "rail" : "strip", short: h < 380, tiny: w < 400 };
 }
+
+// ---- several sessions: each is a conversation of its own (src/clClaudeChat.py keeps one Claude process per session)
+
+/** What a session's tab shows: ask (Claude needs a decision), work (busy), done (it finished while you looked elsewhere), or nothing. */
+export const badgeOf = (store, unread = false) => (robotState(store.items, store.status) === "ask" ? "ask" : isBusy(store.status) ? "work" : unread ? "done" : "");
+
+/** The session `delta` places after `id` in `order`, wrapping around (Alt+Right is +1, Alt+Left is -1). */
+export function stepSession(order, id, delta) {
+  if (!order.length) return null;
+  const at = order.indexOf(id);
+  return order[(((at < 0 ? 0 : at) + delta) % order.length + order.length) % order.length];
+}
+
+/** The session to show once `id` is closed: the one that takes its place (the next, else the previous). null: none are left. */
+export function afterClose(order, id) {
+  const at = order.indexOf(id), rest = order.filter((s) => s !== id);
+  return rest.length ? rest[Math.min(Math.max(at, 0), rest.length - 1)] : null;
+}
+
+/** Another session that is waiting for you (the title bar offers a way to it): { id, title } of the first one that is not `current`. */
+export function needsYou(sessions, current) {
+  const s = sessions.find((x) => x.id !== current && x.badge === "ask");
+  return s ? { id: s.id, title: s.title } : null;
+}

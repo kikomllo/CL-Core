@@ -244,7 +244,7 @@ class TestSlashMenu:
         assert "slashQuery" in js and "scrollIntoView({ block: \"nearest\" })" in js
         assert "input.value = `/${slash._found[slashAt].name}`" in js          # the preview in the text bar
         assert "input.value = slashQuery" in js                                # Escape puts back what was typed
-        assert "slashMatches([...store.info.commands, LOCAL_COMMAND], slashQuery, 200)" in js
+        assert "slashMatches([...info.commands, LOCAL_COMMAND], slashQuery, 200)" in js
 
     def test_every_command_can_be_reached_not_only_the_first_eight(self):
         many = ", ".join('{name: "c%d"}' % i for i in range(60))
@@ -269,3 +269,65 @@ class TestWorkbenchWiring:
     def test_the_panel_never_sets_the_windows_minimum_size(self):
         ui = read("web", "js", "ui.js")
         assert '".cc-side"' in ui and '".cc-body"' in ui
+
+
+class TestSessionsLogic:
+    def test_a_tab_says_what_the_session_needs(self):
+        store = '{items:[], status:{state:"idle"}}'
+        assert run("chat-model.js", f"M.badgeOf({store})") == ""
+        assert run("chat-model.js", f"M.badgeOf({store}, true)") == "done"                     # it finished while you looked elsewhere
+        assert run("chat-model.js", 'M.badgeOf({items:[], status:{state:"busy"}}, true)') == "work"
+        ask = '{items:[{kind:"permission", status:"pending"}], status:{state:"busy"}}'
+        assert run("chat-model.js", f"M.badgeOf({ask}, true)") == "ask"                        # a decision beats everything else
+
+    def test_alt_arrows_wrap_around(self):
+        assert run("chat-model.js", 'M.stepSession(["a","b","c"], "c", 1)') == "a"
+        assert run("chat-model.js", 'M.stepSession(["a","b","c"], "a", -1)') == "c"
+        assert run("chat-model.js", 'M.stepSession(["a","b","c"], "b", 1)') == "c"
+        assert run("chat-model.js", 'M.stepSession([], "a", 1)') is None
+
+    def test_closing_a_session_shows_its_neighbour(self):
+        assert run("chat-model.js", 'M.afterClose(["a","b","c"], "b")') == "c"
+        assert run("chat-model.js", 'M.afterClose(["a","b","c"], "c")') == "b"
+        assert run("chat-model.js", 'M.afterClose(["a"], "a")') is None
+
+    def test_the_title_bar_points_at_another_session_that_needs_you(self):
+        rows = '[{id:"a",title:"One",badge:"ask"},{id:"b",title:"Two",badge:"ask"},{id:"c",title:"Three",badge:"work"}]'
+        assert run("chat-model.js", f'M.needsYou({rows}, "a")') == {"id": "b", "title": "Two"}      # not the one you are on
+        assert run("chat-model.js", f'M.needsYou({rows}, "x")') == {"id": "a", "title": "One"}
+        assert run("chat-model.js", 'M.needsYou([{id:"c",title:"T",badge:"work"}], "a")') is None
+
+    def test_the_ops_of_each_session_land_in_its_own_store(self):
+        expr = ('(() => { const a = M.createStore(), b = M.createStore();'
+                ' M.applyOps(a, [{op:"upsert", sid:"s1", item:{id:"1", kind:"user", text:"x"}}]);'
+                ' M.applyOps(b, [{op:"status", sid:"s2", status:{state:"busy"}}]);'
+                ' return [a.items.length, b.items.length, a.status.state, b.status.state]; })()')
+        assert run("chat-model.js", expr) == [1, 0, "starting", "busy"]
+
+
+class TestSessionsWiring:
+    def test_the_page_tells_the_service_which_session_it_means(self):
+        js = read("web", "js", "claude-chat.js")
+        for kind in ("select", "new", "close", "rename"):
+            assert f'"{kind}"' in js and f"_do_{kind}" in read("src", "clClaudeChat.py")
+        assert "...(!ownSid && S.id ? { sid: S.id } : {})" in js                 # every message about the session on screen carries its id
+        assert "nonce" in js                                                       # the new session is the one this window asked for
+
+    def test_each_session_has_its_own_conversation_draft_and_scroll(self):
+        js = read("web", "js", "claude-chat.js")
+        assert "store: createStore()" in js and "attachments: []" in js and "scroll," in js and "text: \"\"" in js
+
+    def test_the_sessions_can_be_tabs_or_a_list_and_the_choice_is_remembered(self):
+        js, css = read("web", "js", "claude-chat.js"), read("web", "css", "27-claude-chat.css")
+        assert 'localStorage.setItem(STYLE_KEY' in js and 'data-ss="list"' in css and 'data-ss="tabs"' in css
+        for part in (".s-tab", ".row-s", ".cc-rail .rs", ".cc-swb", ".cc-smenu"):
+            assert part in css
+
+    def test_the_keyboard_works_the_sessions(self):
+        js = read("web", "js", "claude-chat.js")
+        for code in ("KeyN", "KeyW", "ArrowLeft", "ArrowRight", "Digit"):
+            assert code in js
+
+    def test_the_title_bar_points_at_a_session_that_needs_you(self):
+        js = read("web", "js", "claude.js")
+        assert "chatState.more" in js and "chat?.select(" in js and ".cl-more" in read("web", "css", "23-claude.css")
