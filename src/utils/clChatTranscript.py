@@ -57,6 +57,7 @@ class ChatTranscript:
         self.say = None                            # the "[say] ..." sentence of this turn: what is read aloud
         self.voice_turn = False                    # this turn was asked by voice: it is always answered aloud
         self.last_block = ""                       # the last thing the assistant wrote (the fallback when there is no [say])
+        self._process_total = 0.0                  # the CLI's running total for the process that is talking (its `total_cost_usd` counts every turn so far)
         self._raw: Dict[str, str] = {}             # item id -> its text as written, with the [say] line the page does not show
 
     # ---- items ----
@@ -83,6 +84,10 @@ class ChatTranscript:
 
     def snapshot(self) -> Dict[str, Any]:
         return {"items": self.items, "status": dict(self.status)}
+
+    def new_process(self) -> None:
+        """A new claude process takes over this conversation: its cost total starts again from zero."""
+        self._process_total = 0.0
 
     def clear(self) -> List[Dict[str, Any]]:
         self.__init__()
@@ -244,7 +249,11 @@ class ChatTranscript:
         if ev.get("is_error") or (ev.get("subtype") or "success") != "success":
             detail = ev.get("result") if isinstance(ev.get("result"), str) else ""
             ops.extend(self.add_notice(detail or f"The turn ended: {ev.get('subtype') or 'error'}", "error"))
-        ops.append(self._status(state="idle", cost=round(float(self.status.get("cost") or 0) + (cost or 0), 4) if cost is not None else self.status.get("cost"),
+        spent = self.status.get("cost")
+        if cost is not None:                                       # `total_cost_usd` is the process's running total: only what it grew by is new
+            spent = round(float(spent or 0) + max(float(cost) - self._process_total, 0.0), 4)
+            self._process_total = float(cost)
+        ops.append(self._status(state="idle", cost=spent,
                                 session_id=ev.get("session_id") or self.status.get("session_id")))
         ops.append({"op": "turn_end", "text": self.turn_text, "say": self.say, "last": self.last_block, "voice": self.voice_turn, "error": bool(ev.get("is_error"))})
         self._message = None

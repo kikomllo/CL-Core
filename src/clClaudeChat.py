@@ -200,6 +200,7 @@ class ClaudeChatService:
                 return conv.session
             token = conv.current = object()
             conv.resumed, conv.got_event = bool(conv.cli_session), False
+            conv.transcript.new_process()
             options = {"resume": conv.cli_session} if conv.cli_session else {}
             conv.session = self._factory(lambda ev, t=token: self._on_event(conv, ev, t), lambda code, t=token: self._on_exit(conv, code, t), model=conv.model, mode=conv.mode, **options)
             conv.session.start()

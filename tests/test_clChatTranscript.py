@@ -180,3 +180,13 @@ class TestSaySentence:
         feed_all(t, [{"type": "assistant", "message": {"id": "m", "content": [{"type": "text", "text": "x\n[say] old"}]}}])
         t.add_user("again")
         assert t.say is None and t.last_block == ""
+
+
+def test_the_cost_is_what_the_process_has_spent_not_the_sum_of_its_running_totals():
+    t = ChatTranscript()
+    for total in (0.20, 0.27, 0.30):                              # the CLI's total_cost_usd counts every turn so far
+        t.feed({"type": "result", "subtype": "success", "total_cost_usd": total})
+    assert t.status["cost"] == 0.30
+    t.new_process()                                               # a resumed conversation: the new process counts from zero again
+    t.feed({"type": "result", "subtype": "success", "total_cost_usd": 0.05})
+    assert t.status["cost"] == 0.35
