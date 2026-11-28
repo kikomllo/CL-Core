@@ -23,4 +23,5 @@ contextBridge.exposeInMainWorld("jarvisShell", {
   dockSelf: () => ipcRenderer.send("shell:dock-float"),
   resizeSelf: (width, height) => ipcRenderer.send("shell:float-resize", width, height),
   minSelf: (width, height) => ipcRenderer.send("shell:float-min", width, height),
+  openExternal: (url) => ipcRenderer.send("shell:open-external", String(url)),      // a link in the page: opened in the browser (http and https only)
 });

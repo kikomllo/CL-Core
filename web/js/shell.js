@@ -9,6 +9,11 @@ export const inShell = !!shell;
 export const startedAsRestart = !!(shell && shell.reboot);
 /** Asks the shell to show the dashboard (a window cannot be opened in the overlay). The page learns of it as "jarvis-mode", then "jarvis-mode-settled". */
 export const requestFullscreen = () => { if (shell) shell.setMode("fullscreen"); };
+/** Opens a web address in the browser (the dashboard window itself never navigates). Only http(s) goes through. */
+export const openExternal = (url) => {
+  if (!/^https?:\/\//i.test(url || "")) return;
+  if (shell && shell.openExternal) shell.openExternal(url); else window.open(url, "_blank", "noopener");
+};
 export const currentMode = () => document.documentElement.dataset.mode || "fullscreen";
 
 /** `onMode(mode)` runs now and on every change (the unit and the orb depend on the window's role). */

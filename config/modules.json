@@ -8,6 +8,7 @@
     "Automation": true,
     "Web UI": true,
     "Console": true,
+    "Claude Chat": true,
     "Desktop Shell": true
   },
   "docker": {

@@ -4,7 +4,7 @@
 // for a switch when jarvis/sys/ui_control says so (web/js/shell.js) and this process only moves and re-flags the window.
 // Environment: JARVIS_WEB_PORT, JARVIS_REBOOT ("1" = a restart: floating windows and open windows come back), JARVIS_SHELL_PARENT (the supervisor's launcher: the
 // shell quits when it is gone), JARVIS_SHELL_TEST=1 + JARVIS_SHELL_SHOT=<png> (render once without showing anything, save a screenshot; JARVIS_SHELL_EVAL=<js> runs in the page first, JARVIS_SHELL_HOVER=x,y moves the pointer).
-const { app, BrowserWindow, Menu, screen, ipcMain } = require("electron");
+const { app, BrowserWindow, Menu, screen, ipcMain, shell: electronShell } = require("electron");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -59,6 +59,7 @@ function createWindow() {
 // old layout was drawn in the new box: the dashboard's windows squeezed into the little overlay box, or the overlay's orb stretched over the
 // monitor. So the page is veiled first (html.switching: everything invisible, transparent) and only once it says so is the window moved.
 const preparedWaiters = [];
+ipcMain.on("shell:open-external", (_e, url) => { if (/^https?:\/\//i.test(String(url))) electronShell.openExternal(String(url)); });
 ipcMain.on("shell:prepared", () => { while (preparedWaiters.length) preparedWaiters.shift()(); });
 function pagePrepared() {
   return new Promise((resolve) => {
