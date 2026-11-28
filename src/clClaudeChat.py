@@ -51,7 +51,7 @@ CHAT_PROMPT = (
     "This session is shown in a chat window with a speaker. Do NOT run the speak/TTS command from the project's standing instruction. Write your answer "
     "normally for the screen, and end every final answer with ONE last line of the form `[say] <one plain sentence, at most 20 words, saying what you did "
     "or what you need from the user>`. Only that line is read aloud (and the line is not shown), so it must stand on its own, with no code, paths or "
-    "markdown. Skip the line only when you are in the middle of a task and have not finished."
+    "markdown. The voice only speaks English: write the `[say]` line in English even when the conversation is in another language. Skip the line only when you are in the middle of a task and have not finished."
 )
 
 
