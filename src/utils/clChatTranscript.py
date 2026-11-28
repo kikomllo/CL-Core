@@ -46,7 +46,7 @@ def _result_text(content: Any) -> str:
 class ChatTranscript:
     def __init__(self) -> None:
         self.items: List[Dict[str, Any]] = []
-        self.status: Dict[str, Any] = {"state": "idle", "model": None, "mode": None, "session_id": None, "cost": 0.0, "rate": None}
+        self.status: Dict[str, Any] = {"state": "idle", "model": None, "mode": None, "session_id": None, "cost": 0.0}
         self._by_id: Dict[str, Dict[str, Any]] = {}
         self._blocks: Dict[Any, str] = {}          # (message id, block index) -> item id: ties a streamed block to its final one
         self._final_seen: Dict[str, int] = {}      # message id -> how many of its blocks have arrived whole
@@ -123,12 +123,6 @@ class ChatTranscript:
                 fields["state"] = "busy"
             return [self._status(**fields)] if fields else []
         return []
-
-    def _on_rate_limit_event(self, ev):
-        info = ev.get("rate_limit_info") or {}
-        window = (info.get("unifiedWindows") or {}).get("five_hour") or {}
-        rate = window.get("utilization")
-        return [self._status(rate=rate)] if rate is not None else []
 
     def _on_stream_event(self, ev):
         e = ev.get("event") or {}

@@ -12,7 +12,7 @@ export const modeLabel = (id) => (MODES.find((m) => m.id === id) || { label: id 
 export const nextMode = (id) => CYCLE[(CYCLE.indexOf(id) + 1) % CYCLE.length];
 
 /** An empty conversation. `items` is in order; `byId` finds one by its id. */
-export const createStore = () => ({ items: [], byId: new Map(), status: { state: "starting", model: null, mode: null, speak: "auto", cost: 0, rate: null }, info: { commands: [], models: [] } });
+export const createStore = () => ({ items: [], byId: new Map(), status: { state: "starting", model: null, mode: null, speak: "auto", cost: 0 }, info: { commands: [], models: [] } });
 
 /** Applies the service's ops. Returns what changed, for the view: [{ type: "reset" } | { type: "item", item, isNew } | { type: "status" } | { type: "info" }]. */
 export function applyOps(store, ops) {
@@ -43,7 +43,45 @@ export function applyOps(store, ops) {
 export const isBusy = (status) => status.state === "busy";
 export const stateText = (status) => ({ busy: "Working…", idle: "Ready", starting: "Starting…", ended: "Session ended" }[status.state] || "…");
 export const formatCost = (usd) => (usd ? `$${Number(usd).toFixed(usd < 1 ? 3 : 2)}` : "");
-export const ratePercent = (rate) => (rate == null ? null : Math.round(rate * (rate <= 1 ? 100 : 1)));
+
+/** "2h 14m", "35m", "3 days": how long until `epochSeconds`. */
+export function untilText(epochSeconds, nowSeconds) {
+  const s = Math.max(0, epochSeconds - nowSeconds), m = Math.round(s / 60);
+  if (m < 1) return "under a minute";
+  if (m < 60) return `${m}m`;
+  if (m < 24 * 60) return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`.replace(" 00m", "");
+  const d = Math.round(m / 1440);
+  return `${d} day${d > 1 ? "s" : ""}`;
+}
+
+const WINDOW_NAMES = { five_hour: "5h limit", seven_day: "weekly limit" };
+const WARN_AT = 0.8;
+/** What the composer says about the account's usage, from the windows the service last heard of ({ window: { utilization, resetsAt, status } }).
+ *  A window whose reset time has passed is over, so it is not believed any more. { text, level: "" | "warn" | "hit", title }. */
+export function limitInfo(limits, nowSeconds) {
+  const live = {};
+  let expired = false;
+  for (const [name, w] of Object.entries(limits || {})) {
+    if (w && w.resetsAt && w.resetsAt <= nowSeconds) { if (name === "five_hour") expired = true; continue; }
+    if (w) live[name] = w;
+  }
+  const blocked = (w) => w.status && !String(w.status).startsWith("allowed");
+  const hit = Object.entries(live).find(([, w]) => blocked(w));
+  if (hit) {
+    const [name, w] = hit;
+    return { text: `${WINDOW_NAMES[name] || "Usage limit"} reached${w.resetsAt ? ` · resets in ${untilText(w.resetsAt, nowSeconds)}` : ""}`, level: "hit", title: "Claude will not answer until the limit resets." };
+  }
+  const parts = [];
+  let level = "";
+  const five = live.five_hour, week = live.seven_day;
+  if (five && five.utilization != null) {
+    parts.push(`${Math.round(five.utilization * 100)}% of the 5h limit${five.resetsAt ? ` · resets in ${untilText(five.resetsAt, nowSeconds)}` : ""}`);
+    if (five.utilization >= WARN_AT) level = "warn";
+  }
+  if (week && week.utilization != null && week.utilization >= WARN_AT) { parts.push(`${Math.round(week.utilization * 100)}% of the weekly limit`); level = "warn"; }
+  if (!parts.length && expired) return { text: "5h limit reset", level: "", title: "The 5-hour window has reset; the usage shows again after your next message." };
+  return { text: parts.join(" · "), level, title: "How much of your Claude usage limit is used (it belongs to the account, not to this tab)." };
+}
 
 /** The slash menu for what is typed so far ("/co" -> commands starting with it first, then those containing it). Only while the first word is being typed. */
 export function slashMatches(commands, input, limit = 8) {

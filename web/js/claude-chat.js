@@ -15,7 +15,7 @@ import { h } from "./ui.js";
 import { openExternal } from "./shell.js";
 import { renderMarkdown } from "./markdown.js";
 import { robotEl, setRobot } from "./robot.js";
-import { createStore, applyOps, isBusy, formatCost, ratePercent, slashMatches, toolPreview, alwaysLabel, resultSummary, historyOf, modeLabel, nextMode,
+import { createStore, applyOps, isBusy, formatCost, limitInfo, slashMatches, toolPreview, alwaysLabel, resultSummary, historyOf, modeLabel, nextMode,
          prettyModel, isImage, turnSteps, stepStats, fileChanges, robotState, robotText, layoutFor, badgeOf, stepSession, afterClose, needsYou } from "./chat-model.js";
 
 export const TOPIC_IN = "jarvis/claude/chat/in", TOPIC_OUT = "jarvis/claude/chat/out";
@@ -33,7 +33,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
   const sessions = new Map();                                       // id -> a session: its conversation and the view of it
   const gone = new Set();                                           // ids that were closed: nothing more is drawn for them
   let order = [], S = null;                                         // the ids in tab order; the session on screen
-  let info = { commands: [], models: [] };                          // what every session shares: the CLI's commands and models
+  let info = { commands: [], models: [] }, limits = {};             // what every session shares: the CLI's commands and models, and the account's usage limits
   let heard = false, slashAt = 0, slashQuery = "", pinned = false, auto = false, panelQueued = false, renaming = false, pendingNonce = null, lastSig = "", style = readStyle();
 
   // ---------------------------------------------------------------- structure
@@ -370,10 +370,18 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
     modeChip.dataset.mode = st.mode || "";
     modelChip.textContent = `${prettyModel(st.model) || "Model"} ▾`;
     speakChip.textContent = st.speak === "all" ? "Voice: all" : "Voice: auto";
-    const rate = ratePercent(st.rate), cost = formatCost(st.cost);
-    usage.textContent = [rate != null ? `${rate}% of the 5h limit` : "", cost].filter(Boolean).join(" · ");
+    paintUsage();
     schedulePanel();
   }
+  /** The account's usage under the composer: how much of the limit is used and when it resets, or that it was reached. The dollar figure of the tab is only a tooltip:
+   *  on a subscription it is what the tokens would cost at API prices, nothing that is charged. */
+  function paintUsage() {
+    const l = limitInfo(limits, Date.now() / 1000), cost = formatCost(S.store.status.cost);
+    usage.textContent = l.text;
+    usage.dataset.level = l.level;
+    usage.title = [l.title, cost ? `This tab so far: about ${cost} at API prices (not charged on a subscription).` : ""].filter(Boolean).join(" ");
+  }
+  const usageTimer = setInterval(paintUsage, 30000);                // a window that resets stops being shown even when nothing is said
   function paintPop() {
     pop.replaceChildren(...(info.models || []).map((m) => h("button", { class: "cc-pop-item", type: "button", role: "menuitem", onclick: () => { pub("set_model", { model: m.value }); pop.hidden = true; } },
       h("b", {}, m.name), h("span", {}, m.description))));
@@ -393,6 +401,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
     for (const op of m.ops) {
       if (op.op === "sessions") onSessions(op);
       else if (op.op === "info") { info = { commands: [], models: [], ...op.info }; paintSlash(); }
+      else if (op.op === "limits") { limits = op.limits || {}; paintUsage(); }
       else if (op.sid && !gone.has(op.sid)) {
         const s = session(op.sid), wasBusy = isBusy(s.store.status);
         for (const c of applyOps(s.store, [op])) {
@@ -510,6 +519,6 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
   return {
     focus: () => input.focus(),
     select: (id) => show(id),
-    dispose() { off(); clearTimeout(quiet); clearInterval(ticker); ro.disconnect(); window.removeEventListener("jarvis-unit", applyLayout); window.removeEventListener("jarvis-widget-zoom", applyLayout); },
+    dispose() { off(); clearTimeout(quiet); clearInterval(ticker); clearInterval(usageTimer); ro.disconnect(); window.removeEventListener("jarvis-unit", applyLayout); window.removeEventListener("jarvis-widget-zoom", applyLayout); },
   };
 }

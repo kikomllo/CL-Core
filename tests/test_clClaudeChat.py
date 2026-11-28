@@ -63,7 +63,7 @@ class TestAttach:
         assert svc.sessions[0].controls[0][0] == "initialize"           # the slash commands, the models and the account are asked for at once
         ops = last_ops(svc)
         assert ops[0]["op"] == "reset" and ops[0]["sid"] == "s1" and ops[0]["items"] == []
-        assert [o["op"] for o in ops[1:]] == ["sessions", "info"] and ops[1]["list"] == [{"id": "s1", "title": "New session"}] and ops[1]["selected"] == "s1"
+        assert [o["op"] for o in ops[1:]] == ["sessions", "info", "limits"] and ops[1]["list"] == [{"id": "s1", "title": "New session"}] and ops[1]["selected"] == "s1"
         assert ops[0]["status"]["speak"] == "auto"
 
     def test_the_info_from_the_cli_reaches_the_window(self, svc):
@@ -681,3 +681,32 @@ class TestResumeArguments:
 
     def test_without_an_id_there_is_no_resume(self):
         assert "--resume" not in build_args("claude")
+
+
+class TestLimits:
+    def test_the_limits_the_cli_reports_reach_every_window_and_a_late_one(self, svc):
+        say(svc, kind="send", text="hi")
+        svc.sessions[0].on_event({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {
+            "five_hour": {"utilization": 0.28, "resetsAt": 1800000000, "status": "allowed"}, "seven_day": {"utilization": 0.3, "resetsAt": 1800500000, "status": "allowed"}}}})
+        svc.flush()
+        sent = [o for t, m in svc.sent if t == "jarvis/claude/chat/out" for o in m["ops"] if o["op"] == "limits"]
+        assert sent[-1]["limits"]["five_hour"] == {"utilization": 0.28, "resetsAt": 1800000000, "status": "allowed"}
+        say(svc, kind="attach")
+        assert next(o for o in last_ops(svc) if o["op"] == "limits")["limits"]["seven_day"]["utilization"] == 0.3
+
+    def test_a_turn_that_ends_because_the_limit_was_hit_says_which_limit(self, svc):
+        say(svc, kind="send", text="hi")
+        svc.sessions[0].on_event({"type": "result", "subtype": "success", "is_error": True, "result": "You've hit your 5-hour limit · resets 5:50am (Europe/Lisbon)"})
+        window = svc.limits["five_hour"]
+        assert window["status"] == "rejected" and window["resetsAt"] > time.time()
+
+    def test_other_errors_are_not_limits(self, svc):
+        say(svc, kind="send", text="hi")
+        svc.sessions[0].on_event({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "boom"})
+        assert svc.limits == {}
+
+    def test_the_limits_survive_a_restart(self, restart):
+        first = restart.start()
+        say(first, kind="send", text="hi")
+        restart.sessions[0].on_event({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {"five_hour": {"utilization": 0.5, "resetsAt": 1800000000, "status": "allowed"}}}})
+        assert restart.start().limits["five_hour"]["utilization"] == 0.5

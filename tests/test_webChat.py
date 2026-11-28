@@ -145,7 +145,7 @@ class TestSmallThings:
         assert [run("chat-model.js", f'M.prettyModel("{n}")') for n in ("sonnet", "default")] == ["Sonnet", "Default"]
 
     def test_usage_text(self):
-        assert run("chat-model.js", '[M.formatCost(0.1271), M.formatCost(2.5), M.formatCost(0), M.ratePercent(0.38), M.ratePercent(null)]') == ["$0.127", "$2.50", "", 38, None]
+        assert run("chat-model.js", '[M.formatCost(0.1271), M.formatCost(2.5), M.formatCost(0)]') == ["$0.127", "$2.50", ""]
 
     def test_state_text(self):
         assert [run("chat-model.js", f'M.stateText({{state: "{s}"}})') for s in ("busy", "idle", "starting", "ended")] == ["Working…", "Ready", "Starting…", "Session ended"]
@@ -331,3 +331,40 @@ class TestSessionsWiring:
     def test_the_title_bar_points_at_a_session_that_needs_you(self):
         js = read("web", "js", "claude.js")
         assert "chatState.more" in js and "chat?.select(" in js and ".cl-more" in read("web", "css", "23-claude.css")
+
+
+class TestLimits:
+    NOW = 1_800_000_000
+
+    def info(self, limits):
+        return run("chat-model.js", f"M.limitInfo({json.dumps(limits)}, {self.NOW})")
+
+    def test_the_usage_says_how_much_is_used_and_when_it_resets(self):
+        got = self.info({"five_hour": {"utilization": 0.28, "resetsAt": self.NOW + 2 * 3600 + 14 * 60, "status": "allowed"}})
+        assert got["text"] == "28% of the 5h limit · resets in 2h 14m" and got["level"] == ""
+
+    def test_it_warns_when_the_limit_is_close(self):
+        got = self.info({"five_hour": {"utilization": 0.86, "resetsAt": self.NOW + 600, "status": "allowed_warning"}, "seven_day": {"utilization": 0.9, "resetsAt": self.NOW + 86400 * 3, "status": "allowed"}})
+        assert got["level"] == "warn" and "86% of the 5h limit" in got["text"] and "90% of the weekly limit" in got["text"]
+
+    def test_a_limit_that_was_reached_says_so_in_words(self):
+        got = self.info({"five_hour": {"utilization": 1, "resetsAt": self.NOW + 3 * 3600, "status": "rejected"}})
+        assert got["text"] == "5h limit reached · resets in 3h" and got["level"] == "hit"
+        got = self.info({"seven_day": {"utilization": 1, "resetsAt": None, "status": "rejected"}})
+        assert got["text"] == "weekly limit reached" and got["level"] == "hit"
+
+    def test_a_window_that_has_reset_is_not_believed_any_more(self):
+        got = self.info({"five_hour": {"utilization": 1, "resetsAt": self.NOW - 60, "status": "rejected"}})
+        assert got["text"] == "5h limit reset" and got["level"] == ""                  # no "reached", no stale percentage
+        got = self.info({"five_hour": {"utilization": 0.9, "resetsAt": self.NOW - 1, "status": "allowed"}, "seven_day": {"utilization": 0.3, "resetsAt": self.NOW + 9999, "status": "allowed"}})
+        assert got["text"] == "5h limit reset"
+
+    def test_nothing_known_says_nothing(self):
+        assert self.info({})["text"] == "" and self.info(None)["text"] == ""
+
+    def test_times(self):
+        assert [run("chat-model.js", f"M.untilText({self.NOW + s}, {self.NOW})") for s in (20, 35 * 60, 2 * 3600, 5 * 3600 + 5 * 60, 3 * 86400)] == ["under a minute", "35m", "2h", "5h 05m", "3 days"]
+
+    def test_the_dollar_figure_is_only_a_tooltip(self):
+        js = read("web", "js", "claude-chat.js")
+        assert "usage.title" in js and "not charged on a subscription" in js and "usage.textContent = l.text" in js

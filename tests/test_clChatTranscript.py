@@ -129,10 +129,9 @@ class TestOtherEvents:
         t.feed({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "boom"})
         assert t.items[0]["kind"] == "notice" and t.items[0]["level"] == "error" and t.items[0]["text"] == "boom"
 
-    def test_the_rate_limit_is_kept_in_the_status(self):
+    def test_the_limits_are_the_accounts_not_the_tabs(self):
         t = ChatTranscript()
-        t.feed({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {"five_hour": {"utilization": 0.32}}}})
-        assert t.status["rate"] == 0.32
+        assert t.feed({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {"five_hour": {"utilization": 0.32}}}}) == [] and "rate" not in t.status
 
     def test_the_mode_changes_follow_the_cli(self):
         t = ChatTranscript()

@@ -14,7 +14,7 @@ turns them into a list of items (messages, tool calls, permission requests), and
         set_speak {mode}                    this session's Voice setting: "auto" (default): a question asked by voice is answered aloud, a typed one is not; "all": typed too
   jarvis/claude/chat/out  {"ops": [...]}, the ops of a session carry its "sid":
         {"op":"reset","sid","items","status"} (a replay) | {"op":"upsert","sid","item"} | {"op":"status","sid","status"}
-        {"op":"sessions","list":[{"id","title"}],"selected"?,"created"?,"nonce"?,"closed"?} | {"op":"info","info"}   (a session's status holds its model, permission mode and voice setting)
+        {"op":"sessions","list":[{"id","title"}],"selected"?,"created"?,"nonce"?,"closed"?} | {"op":"info","info"} | {"op":"limits","limits"}   (a session's status holds its model, permission mode and voice setting)
   jarvis/claude/question  {"text": ...}  a question asked by voice (the daemon's "ask claude ..."): answered in the selected session, shown in the window
   jarvis/sys/speak        the end of a turn: a summary, read aloud (utils/clClaudeSpeech.py)
   jarvis/claude/chat/online {"online": bool} (retained, with a last will): tells the terminal bridge to leave the voice questions to this service
@@ -27,11 +27,13 @@ import logging
 import os
 import sys
 import threading
+import time
 from typing import Any, Callable, Dict, List, Optional
 
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..' if 'src' in __file__ else 'src'))
 from utils.clLogging import setup_logging
 from utils.clChatSession import ChatSession
+from utils.clChatLimits import from_event as limits_from_event, from_error as limits_from_error, merge as merge_limits
 from utils.clChatHistory import load as load_history, find_transcript
 from utils.clChatTranscript import ChatTranscript
 from utils.clClaudeSpeech import summary_payload
@@ -105,6 +107,7 @@ class ClaudeChatService:
         self.order: List[str] = []
         self.selected: Optional[str] = None       # where a voice question goes: the session the user last looked at
         self.info: Dict[str, Any] = {}
+        self.limits: Dict[str, Any] = {}          # the account's usage windows (5 hours, week) as the CLI last said: {window: {utilization, resetsAt, status}}
         self._defaults: Dict[str, Optional[str]] = {"model": None, "mode": None, "speak": "auto"}      # what a new session starts with: the last choice made anywhere
         self._info_asked = False
         self._next = 1
@@ -148,7 +151,7 @@ class ClaudeChatService:
         if not self._state_path:
             return
         with self._lock:
-            data = {"next": self._next, "selected": self.selected,
+            data = {"next": self._next, "selected": self.selected, "limits": self.limits,
                     "sessions": [{"id": k.sid, "title": k.title, "cli_session": k.cli_session, "model": k.model or k.transcript.status.get("model"), "mode": k.mode or k.transcript.status.get("mode"), "speak": k.speak}
                                  for k in (self.convs[s] for s in self.order)]}
         try:
@@ -170,6 +173,7 @@ class ClaudeChatService:
             saved = [e for e in data.get("sessions", []) if isinstance(e, dict) and e.get("id")]
         except (OSError, ValueError, AttributeError):
             return False
+        self.limits = data.get("limits") if isinstance(data.get("limits"), dict) else {}
         for entry in saved:
             conv = self._create(str(entry.get("title") or DEFAULT_TITLE), sid=str(entry["id"]))
             transcript = load_history(self._config_dir, entry.get("cli_session"))
@@ -244,6 +248,7 @@ class ClaudeChatService:
             if response.get("request_id") == conv.init_request and response.get("subtype") == "success":
                 self._set_info(response.get("response") or {}, conv)
             return
+        self._note_limits(ev)
         ops = conv.transcript.feed(ev)
         for op in ops:
             if op.get("op") == "turn_end" and self.on_turn_end:
@@ -259,6 +264,14 @@ class ClaudeChatService:
         if not self._defaults["model"] and conv.transcript.status.get("model"):
             self._defaults["model"] = conv.transcript.status["model"]           # what the CLI chose is what the next session starts with, until you choose
         self._queue(conv, [op for op in ops if op.get("op") != "turn_end"])
+
+    def _note_limits(self, ev: Dict[str, Any]) -> None:
+        """A usage window changed (the CLI's rate limit event, or a turn that ended because the limit was hit): tell every window of the page."""
+        kind = ev.get("type")
+        update = limits_from_event(ev) if kind == "rate_limit_event" else limits_from_error(ev.get("result"), time.time()) if kind == "result" and ev.get("is_error") else {}
+        if update and merge_limits(self.limits, update):
+            self._queue(None, [{"op": "limits", "limits": self.limits}])
+            self._save()
 
     def _set_info(self, r: Dict[str, Any], conv: Conversation) -> None:
         self.info = {
@@ -296,7 +309,7 @@ class ClaudeChatService:
                     if index is not None:
                         self._pending[index] = op
                         continue
-                elif op.get("op") in ("status", "info", "settings", "sessions"):
+                elif op.get("op") in ("status", "info", "limits", "sessions"):
                     self._pending = [p for p in self._pending if not (p.get("op") == op["op"] and p.get("sid") == sid)]
                 self._pending.append(op)
             if self._timer is None:
@@ -338,7 +351,7 @@ class ClaudeChatService:
     def _do_attach(self, msg, conv) -> None:
         self._ensure(self._conv(self.selected))
         self.flush()                                                # nothing older than the replay
-        ops = [self._replay(self.convs[s]) for s in self.order] + [self._sessions_op(selected=self.selected), {"op": "info", "info": self.info}]
+        ops = [self._replay(self.convs[s]) for s in self.order] + [self._sessions_op(selected=self.selected), {"op": "info", "info": self.info}, {"op": "limits", "limits": self.limits}]
         self._publish(TOPIC_OUT, json.dumps({"ops": ops}, ensure_ascii=False))
 
     def _do_new(self, msg, conv) -> None:

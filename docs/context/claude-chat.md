@@ -48,6 +48,7 @@ a new conversation. `/clear` drops the id and keeps the tab's settings. Not done
 | File | What |
 |---|---|
 | `src/utils/clChatSession.py` | the `claude` process: lines in / out, control requests, permission answers. No meaning, no MQTT. |
+| `src/utils/clChatLimits.py` | the usage windows from the CLI's rate-limit event and the "hit your limit" error. Pure. |
 | `src/utils/clChatHistory.py` | a conversation read back from the CLI's jsonl transcript into the same items. Pure. |
 | `src/utils/clChatTranscript.py` | events -> items (`user`, `assistant`, `thinking`, `tool`, `permission`, `notice`) and the ops that change them (`upsert`, `status`, `reset`, `turn_end`). Pure. |
 | `src/clClaudeChat.py` | the service: topics, one `Conversation` (process + transcript) per session, a 30 ms coalescing publisher, replay of every session on attach. Supervised as "Claude Chat" (`modules.json`). |
@@ -61,7 +62,7 @@ a new conversation. `/clear` drops the id and keeps the tab's settings. Not done
 - `jarvis/claude/chat/in` JSON `{kind, sid?}` (`sid`: the session; without it the one last selected): `attach`, `send {text, images?}` (`/clear` and `/new` start that session over), `interrupt`,
   `permission {request_id, allow, always?}`, `set_mode {mode}`, `set_model {model}`, `set_speak {mode: "auto"|"all"}` (that tab's), and for sessions `new {nonce}`, `select`, `rename {title}`, `close`.
 - `jarvis/claude/chat/out` `{ops:[...]}`; the ops of a session carry its `sid`: `reset {sid,items,status}` (a replay, on attach, one per session), `upsert {sid,item}`, `status {sid}`; global:
-  `sessions {list:[{id,title}], selected?, created?, nonce?, closed?}` (the window selects `created` when the `nonce` is the one it asked with), `info {commands, models, account}` (a session's `status` carries its `model`, `mode` and `speak`). In `NO_REPLAY` of `clWebUI.py`.
+  `sessions {list:[{id,title}], selected?, created?, nonce?, closed?}` (the window selects `created` when the `nonce` is the one it asked with), `info {commands, models, account}`, `limits {limits}` (a session's `status` carries its `model`, `mode` and `speak`). In `NO_REPLAY` of `clWebUI.py`.
   A background session keeps streaming, its ops just land in its own store. **`select` is what a voice question follows**: it is answered in the selected session.
 - `jarvis/claude/question` `{text}`: **voice** ("ask claude ..."): answered here, shown in the window as "by voice"; keys / control_key / cols payloads (the old Qt widget) are ignored.
 - `jarvis/sys/speak`: at the end of every turn **a summary** is read aloud, never the answer: Claude is told (`CHAT_PROMPT`) to end each final answer with one line `[say] <one sentence, at most 20 words>`; the transcript hides that line (also while it streams, even a half-written `[sa`) and keeps it as `turn_end.say`; the service speaks only that (`summary_payload` in `utils/clClaudeSpeech.py`), or, if Claude forgot it, the start of its last message cut to 180 characters. A trailing "?" re-opens the mic. **A question asked by voice is always answered aloud** (a voice question answered in silence is no use); the Voice chip (per tab) decides only about typed messages: *auto* (default) leaves them silent, *all* reads them too. There is no "off": to silence everything, turn the speaker down.
@@ -75,6 +76,14 @@ a new conversation. `/clear` drops the id and keeps the tab's settings. Not done
 - Events and exits of an older session (after "/new") are ignored via a token, so a late exit is not shown as a crash.
 - Links never navigate the dashboard: `claude-chat.js` calls `openExternal` (shell IPC `shell:open-external`, http/https only).
 - The terminal bridge's PTY session still starts at boot (it is the fallback and the Qt widget's); not starting it while the chat is online is a to-do.
+
+## Usage limits
+The line under the composer is the **account's** usage, not a price: `78% of the 5h limit · resets in 2h 14m`, amber from 80 %, red `5h limit reached · resets in 3h` (or the weekly
+limit) when the CLI says a window is blocked. Sources (`utils/clChatLimits.py`): the CLI's `rate_limit_event` (`unifiedWindows.five_hour|seven_day`: `utilization` 0-1, `resetsAt` epoch
+seconds, `status` `allowed...` or not) and the error a turn ends with ("You've hit your 5-hour limit · resets 5:50am": window and next clock time are parsed). The service keeps the latest
+word on each window, publishes `limits {limits}` (global, replayed on attach, saved in `claude_chat_sessions.json`), and `limitInfo` in `chat-model.js` **stops believing a window once its
+`resetsAt` has passed** (it then says `5h limit reset` until the next message brings fresh numbers; re-checked every 30 s). The per-tab dollar figure is only the tooltip
+(`total_cost_usd` is the process's *running* total, so the transcript adds only its growth, and a new process counts from zero): on a subscription it is the API-price equivalent, nothing charged.
 
 ## Zoom
 The chat follows the dashboard's zoom and the window's own zoom like every window. The shell terminal (`>_`) has **its own zoom on top** (`zoom.js`
