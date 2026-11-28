@@ -107,7 +107,7 @@ export function createConsole(host, service = SHELL) {
     term.options.fontSize = Math.max(9, half(FONT_PX * unitsAt(host).u));
     if (fitAddon.proposeDimensions()) fitAddon.fit();
   }
-  // Claude: the text size at which the whole fixed grid fits the window, times the zoom. Measured on xterm's own screen element, so it needs
+  // Claude: the text size at which the whole fixed grid fits the window (tight to it, at any zoom out), times the zoom in (never below 1). Measured on xterm's own screen element, so it needs
   // nothing of xterm's internals: size the text up or down until the grid fits, then let the zoom scale it (and scroll if it no longer fits).
   function fitText() {
     const cs = getComputedStyle(host);
@@ -122,7 +122,7 @@ export function createConsole(host, service = SHELL) {
     g = set(size);
     while ((g.w > w || g.h > h) && size > MIN_FONT_PX) g = set(size -= 0.5);      // whole-pixel cells can round up: step down until it fits
     const { u, ub } = unitsAt(host);
-    set(Math.max(MIN_FONT_PX, half(size * u / ub)));
+    set(Math.max(MIN_FONT_PX, half(size * Math.max(1, u / ub))));      // only a zoom IN scales it: zooming out would leave the grid loose in a window that does not shrink with it
   }
   function fit() {
     if (!host.clientWidth || !host.clientHeight) return;            // hidden: nothing to measure

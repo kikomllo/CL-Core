@@ -86,7 +86,7 @@ def test_zooming_scales_the_text_of_the_fixed_grid():
     """Live 2026-11-28: the text was fitted to the window after every zoom, so Ctrl + / zoomed nothing. It is fitted at no zoom and the zoom (global or
     the window's own, measured with a probe because a window's --u is a calc()) scales that size."""
     js = read("web", "js", "console.js")
-    assert "function unitsAt(host)" in js and "set(Math.max(MIN_FONT_PX, half(size * u / ub)))" in js
+    assert "function unitsAt(host)" in js and "set(Math.max(MIN_FONT_PX, half(size * Math.max(1, u / ub))))" in js
 
 
 def test_opening_the_claude_window_never_resizes_the_session():
