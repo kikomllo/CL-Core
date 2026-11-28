@@ -46,7 +46,7 @@ def _result_text(content: Any) -> str:
 class ChatTranscript:
     def __init__(self) -> None:
         self.items: List[Dict[str, Any]] = []
-        self.status: Dict[str, Any] = {"state": "idle", "model": None, "mode": None, "session_id": None, "cost": 0.0, "rate": None, "speak": True}
+        self.status: Dict[str, Any] = {"state": "idle", "model": None, "mode": None, "session_id": None, "cost": 0.0, "rate": None, "speak": "auto"}
         self._by_id: Dict[str, Dict[str, Any]] = {}
         self._blocks: Dict[Any, str] = {}          # (message id, block index) -> item id: ties a streamed block to its final one
         self._final_seen: Dict[str, int] = {}      # message id -> how many of its blocks have arrived whole
@@ -55,6 +55,7 @@ class ChatTranscript:
         self._counter = 0
         self.turn_text = ""                        # what the assistant wrote in this turn
         self.say = None                            # the "[say] ..." sentence of this turn: what is read aloud
+        self.voice_turn = False                    # this turn was asked by voice: it is always answered aloud
         self.last_block = ""                       # the last thing the assistant wrote (the fallback when there is no [say])
         self._raw: Dict[str, str] = {}             # item id -> its text as written, with the [say] line the page does not show
 
@@ -89,7 +90,7 @@ class ChatTranscript:
 
     # ---- what we do ----
     def add_user(self, text: str, images: int = 0, voice: bool = False) -> List[Dict[str, Any]]:
-        self.turn_text, self.say, self.last_block = "", None, ""
+        self.turn_text, self.say, self.last_block, self.voice_turn = "", None, "", bool(voice)
         return [self._put({"id": self._next_id("u"), "kind": "user", "text": text, "images": images, "voice": voice}), self._status(state="busy")]
 
     def add_notice(self, text: str, level: str = "info") -> List[Dict[str, Any]]:
@@ -245,7 +246,7 @@ class ChatTranscript:
             ops.extend(self.add_notice(detail or f"The turn ended: {ev.get('subtype') or 'error'}", "error"))
         ops.append(self._status(state="idle", cost=round(float(self.status.get("cost") or 0) + (cost or 0), 4) if cost is not None else self.status.get("cost"),
                                 session_id=ev.get("session_id") or self.status.get("session_id")))
-        ops.append({"op": "turn_end", "text": self.turn_text, "say": self.say, "last": self.last_block, "error": bool(ev.get("is_error"))})
+        ops.append({"op": "turn_end", "text": self.turn_text, "say": self.say, "last": self.last_block, "voice": self.voice_turn, "error": bool(ev.get("is_error"))})
         self._message = None
         return [o for o in ops if o]
 

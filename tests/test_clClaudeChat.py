@@ -265,7 +265,7 @@ class TestSession:
 
 
 class TestVoice:
-    """A question asked by voice is answered here, shown in the window, and every answer is read aloud (as the terminal session's was)."""
+    """A question asked by voice is answered here, shown in the window, and always answered aloud; a typed message only when the Voice chip says all."""
 
     def ask(self, svc, **payload):
         svc.handle("jarvis/claude/question", json.dumps(payload))
@@ -283,29 +283,40 @@ class TestVoice:
         self.ask(svc, text="   ")
         assert svc.sessions == []
 
-    def test_the_answer_of_a_turn_is_read_aloud(self, svc):
-        say(svc, kind="send", text="q")
+    def answer(self, svc, text="It is **noon**. Want more?", error=False):
         s = svc.sessions[0]
-        s.on_event({"type": "assistant", "message": {"id": "m", "content": [{"type": "text", "text": "It is **noon**. Want more?"}]}})
-        s.on_event({"type": "result", "subtype": "success", "is_error": False})
-        speech = [m for t, m in svc.sent if t == "jarvis/sys/speak"]
-        assert speech == [{"text": "It is noon. Want more?", "claude_session": True, "request_reply": True}]
+        s.on_event({"type": "assistant", "message": {"id": "m", "content": [{"type": "text", "text": text}]}})
+        s.on_event({"type": "result", "subtype": "error_during_execution" if error else "success", "is_error": error, "result": "boom"})
+        return [m for t, m in svc.sent if t == "jarvis/sys/speak"]
 
-    def test_muting_it_keeps_the_chat_silent(self, svc):
-        say(svc, kind="set_speak", on=False)
-        say(svc, kind="send", text="q")
-        s = svc.sessions[0]
-        s.on_event({"type": "assistant", "message": {"id": "m", "content": [{"type": "text", "text": "answer"}]}})
-        s.on_event({"type": "result", "subtype": "success", "is_error": False})
-        assert [m for t, m in svc.sent if t == "jarvis/sys/speak"] == []
-        assert svc.transcript.status["speak"] is False
+    def test_a_voice_question_is_always_answered_aloud(self, svc):
+        self.ask(svc, text="what time is it")
+        assert self.answer(svc) == [{"text": "It is noon. Want more?", "claude_session": True, "request_reply": True}]
+
+    def test_a_voice_question_is_answered_aloud_whatever_the_chip_says(self, svc):
+        say(svc, kind="set_speak", mode="auto")
+        self.ask(svc, text="what time is it")
+        assert len(self.answer(svc)) == 1
+
+    def test_a_typed_message_is_answered_in_silence_by_default(self, svc):
+        say(svc, kind="send", text="what time is it")
+        assert svc.transcript.status["speak"] == "auto"
+        assert self.answer(svc) == []
+
+    def test_all_reads_the_typed_ones_aloud_too(self, svc):
+        say(svc, kind="set_speak", mode="all")
+        say(svc, kind="send", text="what time is it")
+        assert svc.transcript.status["speak"] == "all" and len(self.answer(svc)) == 1
+
+    def test_the_old_form_of_the_message_still_works_and_nonsense_is_ignored(self, svc):
+        say(svc, kind="set_speak", on=True)
+        assert svc.transcript.status["speak"] == "all"
+        say(svc, kind="set_speak", mode="off")
+        assert svc.transcript.status["speak"] == "all"                    # there is no off: a voice question must be answered
 
     def test_a_failed_turn_is_not_read_aloud(self, svc):
-        say(svc, kind="send", text="q")
-        s = svc.sessions[0]
-        s.on_event({"type": "assistant", "message": {"id": "m", "content": [{"type": "text", "text": "partial"}]}})
-        s.on_event({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "boom"})
-        assert [m for t, m in svc.sent if t == "jarvis/sys/speak"] == []
+        self.ask(svc, text="what time is it")
+        assert self.answer(svc, "partial", error=True) == []
 
     def test_the_session_has_the_voice_prompt_and_the_speak_blocker(self, tmp_path):
         import clClaudeChat
@@ -320,7 +331,7 @@ class TestSpokenSummary:
     """Only a summary is read aloud: the [say] sentence, or the start of the last message, never the whole answer."""
 
     def turn(self, svc, text):
-        say(svc, kind="send", text="q")
+        svc.handle("jarvis/claude/question", json.dumps({"text": "q"}))
         s = svc.sessions[0]
         s.on_event({"type": "assistant", "message": {"id": "m", "content": [{"type": "text", "text": text}]}})
         s.on_event({"type": "result", "subtype": "success", "is_error": False})

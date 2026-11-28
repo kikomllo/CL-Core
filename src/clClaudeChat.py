@@ -9,7 +9,7 @@ turns them into a list of items (messages, tool calls, permission requests), and
         permission {request_id, allow, always?}   the answer to a tool permission request
         set_mode {mode} / set_model {model}
   jarvis/claude/chat/out  {"ops": [...]} : {"op":"reset","items","status"} (a replay) | {"op":"upsert","item"} | {"op":"status","status"} | {"op":"info","info"}
-        set_speak {on}                      read the answers aloud (on by default, like the terminal session was)
+        set_speak {mode}                    "auto" (default): a question asked by voice is answered aloud, a typed one is not; "all": typed ones too
   jarvis/claude/question  {"text": ...}  a question asked by voice (the daemon's "ask claude ..."): answered here and shown in the window
   jarvis/sys/speak        the end of every turn, as the terminal bridge did it (utils/clClaudeSpeech.py)
   jarvis/claude/chat/online {"online": bool} (retained, with a last will): tells the terminal bridge to leave the voice questions to this service
@@ -79,9 +79,11 @@ class ClaudeChatService:
     def _default_factory(on_event, on_exit, **options):
         return ChatSession(on_event, on_exit, cwd=ROOT, config_dir=CONFIG_DIR, extra_args=write_session_files(CONFIG_DIR), **options)
 
-    def _speak_turn(self, text: str, error: bool, say: Optional[str] = None, last: str = "") -> None:
-        """The end of a turn: a summary of it, read aloud: the "[say]" sentence Claude ends its answer with, or the start of its last message."""
-        payload = None if error or not self.transcript.status.get("speak", True) else summary_payload(say, last or text)
+    def _speak_turn(self, text: str, error: bool, say: Optional[str] = None, last: str = "", voice: bool = False) -> None:
+        """The end of a turn: a summary of it, read aloud: the "[say]" sentence Claude ends its answer with, or the start of its last message.
+        A question asked by voice is ALWAYS answered aloud (a voice question that is answered in silence is no use); a typed one only in "all"."""
+        wanted = voice or self.transcript.status.get("speak") == "all"
+        payload = summary_payload(say, last or text) if wanted and not error else None
         if payload:
             self._publish(TOPIC_SPEAK, json.dumps(payload, ensure_ascii=False))
 
@@ -132,7 +134,7 @@ class ClaudeChatService:
         for op in ops:
             if op.get("op") == "turn_end" and self.on_turn_end:
                 try:
-                    self.on_turn_end(op.get("text", ""), bool(op.get("error")), say=op.get("say"), last=op.get("last", ""))
+                    self.on_turn_end(op.get("text", ""), bool(op.get("error")), say=op.get("say"), last=op.get("last", ""), voice=bool(op.get("voice")))
                 except Exception as e:
                     logging.error(f"[CLAUDE CHAT] turn end handler failed: {e}")
         self._queue([op for op in ops if op.get("op") != "turn_end"])
@@ -236,7 +238,9 @@ class ClaudeChatService:
             self._session.set_mode(mode)
 
     def _do_set_speak(self, msg) -> None:
-        self._queue([{"op": "status", "status": self._with(speak=bool(msg.get("on")))}])
+        mode = msg.get("mode") or ("all" if msg.get("on") else "auto")          # ("on" is the old form of the message)
+        if mode in ("auto", "all"):
+            self._queue([{"op": "status", "status": self._with(speak=mode)}])
 
     def _do_set_model(self, msg) -> None:
         model = msg.get("model")

@@ -46,7 +46,7 @@ class TestTextTurn:
     def test_the_turn_end_carries_what_was_said_for_speaking_it(self):
         t = ChatTranscript()
         ops = feed_all(t, TEXT_TURN)
-        assert [o for o in ops if o["op"] == "turn_end"] == [{"op": "turn_end", "text": "Hello", "say": None, "last": "Hello", "error": False}]
+        assert [o for o in ops if o["op"] == "turn_end"] == [{"op": "turn_end", "text": "Hello", "say": None, "last": "Hello", "voice": False, "error": False}]
 
     def test_a_message_sent_from_the_window_is_an_item_and_makes_it_busy(self):
         t = ChatTranscript()

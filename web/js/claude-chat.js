@@ -45,7 +45,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
   const modeChip = h("button", { class: "cc-chip", type: "button", title: "Permissions: how much Claude asks before acting (Shift+Tab)", onclick: () => setMode(nextMode(store.status.mode)) });
   const modelChip = h("button", { class: "cc-chip", type: "button", title: "Model", onclick: () => togglePop() });
   const pop = h("div", { class: "cc-pop", role: "menu", hidden: true });
-  const speakChip = h("button", { class: "cc-chip", type: "button", title: "Read Claude's answers aloud", onclick: () => bridge.pub(TOPIC_IN, { kind: "set_speak", on: store.status.speak === false }) });
+  const speakChip = h("button", { class: "cc-chip", type: "button", title: "Voice questions are always answered aloud. Auto: typed messages are answered in silence. All: typed ones are read aloud too.", onclick: () => bridge.pub(TOPIC_IN, { kind: "set_speak", mode: store.status.speak === "all" ? "auto" : "all" }) });
   const usage = h("span", { class: "cc-usage" });
   const meta = h("div", { class: "cc-meta" }, modeChip, h("span", { class: "cc-modelwrap" }, modelChip, pop), speakChip, h("span", { class: "cc-spacer" }), usage);
   const dock = h("div", { class: "cc-dock" }, slash, atts, h("div", { class: "cc-compose" }, input, sendBtn), meta);
@@ -230,8 +230,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
     modeChip.textContent = modeLabel(s.mode);
     modeChip.dataset.mode = s.mode || "";
     modelChip.textContent = `${prettyModel(s.model) || "Model"} ▾`;
-    speakChip.textContent = s.speak === false ? "Voice off" : "Voice on";
-    speakChip.classList.toggle("off", s.speak === false);
+    speakChip.textContent = s.speak === "all" ? "Voice: all" : "Voice: auto";
     const rate = ratePercent(s.rate), cost = formatCost(s.cost);
     usage.textContent = [rate != null ? `${rate}% of the 5h limit` : "", cost].filter(Boolean).join(" · ");
     schedulePanel();
