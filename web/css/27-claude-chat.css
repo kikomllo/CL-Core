@@ -8,9 +8,10 @@
 .cc-probe { position: absolute; left: 0; top: 0; width: calc(100 * var(--u)); height: 0; visibility: hidden; pointer-events: none; }
 .cc-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .cc-body { position: relative; flex: 1; min-height: 0; display: flex; }
-.cc-scroll { flex: 1; min-width: 0; overflow-y: auto; overflow-x: hidden; padding: calc(16 * var(--u)) calc(18 * var(--u)) calc(8 * var(--u)); }
+.cc-scroll { user-select: text; flex: 1; min-width: 0; overflow-y: auto; overflow-x: hidden; padding: calc(16 * var(--u)) calc(18 * var(--u)) calc(8 * var(--u)); }
 .cc-list { display: flex; flex-direction: column; gap: calc(14 * var(--u)); max-width: calc(880 * var(--u)); margin: 0 auto; }
 .cc-item { min-width: 0; }
+.cc-scroll button, .cc-scroll summary, .cc-scroll [role="button"] { user-select: none; }                 /* the page is not selectable (02-base.css); the conversation is, so it can be copied */
 .cc-jump { position: absolute; right: calc(16 * var(--u)); bottom: calc(10 * var(--u)); width: calc(28 * var(--u)); height: calc(28 * var(--u)); border-radius: 50%; border: 1px solid var(--panel-border-strong);
   background: var(--panel); color: var(--accent); cursor: pointer; font-size: calc(14 * var(--u)); box-shadow: 0 calc(2 * var(--u)) calc(10 * var(--u)) rgba(0,0,0,.5); }
 .cc-jump:hover { background: var(--row-active); }

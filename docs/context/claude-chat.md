@@ -100,3 +100,5 @@ complete it, Escape puts back what was typed. All of the CLI's commands are reac
 `tests/test_clChatTranscript.py` (recorded events), `tests/test_clClaudeChat.py` (service with a fake session, the process wrapper with a fake process, voice),
 `tests/test_webChat.py` (markdown and model under node, wiring). Live check: `JARVIS_SHELL_TEST=1 ... JARVIS_SHELL_EVAL=<js that clicks the Claude pill, types, waits>`
 (a hidden window only paints after a wait: interact in `JARVIS_SHELL_EVAL`, then `JARVIS_SHELL_WAIT=3000` before the screenshot).
+
+The whole dashboard is `user-select: none` (`02-base.css`); the conversation (`.cc-scroll`) opts back in so text can be selected and copied, with its buttons kept unselectable.

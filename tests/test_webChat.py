@@ -368,3 +368,9 @@ class TestLimits:
     def test_the_dollar_figure_is_only_a_tooltip(self):
         js = read("web", "js", "claude-chat.js")
         assert "usage.title" in js and "not charged on a subscription" in js and "usage.textContent = l.text" in js
+
+
+class TestSelectable:
+    def test_the_conversation_can_be_selected_and_copied_though_the_page_cannot(self):
+        css = read("web", "css", "27-claude-chat.css")
+        assert ".cc-scroll { user-select: text;" in css and ".cc-scroll button" in css and "user-select: none" in read("web", "css", "02-base.css")
