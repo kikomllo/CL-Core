@@ -328,7 +328,7 @@ class TestVoice:
         settings = json.loads(open(args[1], encoding="utf-8").read())
         assert settings["hooks"]["PreToolUse"][0]["hooks"][0]["args"][-1] == "--block-speak"
         prompt = open(args[3], encoding="utf-8").read()
-        assert "[say]" in prompt and "in English even when the conversation is in another language" in prompt      # the voice only speaks English
+        assert "[say]" in prompt and "ALWAYS IN ENGLISH" in prompt and "Portuguese" in prompt      # the voice only speaks English
 
 
 class TestSpokenSummary:
