@@ -15,6 +15,8 @@ No I/O and no MQTT here: tests/test_clChatTranscript.py drives it with recorded 
 import json
 from typing import Any, Dict, List, Optional
 
+from utils.clClaudeSpeech import find_say, hide_say
+
 RESULT_CHARS = 20_000          # a tool's output is kept up to this long (the page shows the start of it)
 
 
@@ -51,7 +53,10 @@ class ChatTranscript:
         self._tool_items: Dict[str, str] = {}      # tool_use id -> item id
         self._message = None                       # the message being streamed
         self._counter = 0
-        self.turn_text = ""                        # what the assistant wrote in this turn, for speaking it
+        self.turn_text = ""                        # what the assistant wrote in this turn
+        self.say = None                            # the "[say] ..." sentence of this turn: what is read aloud
+        self.last_block = ""                       # the last thing the assistant wrote (the fallback when there is no [say])
+        self._raw: Dict[str, str] = {}             # item id -> its text as written, with the [say] line the page does not show
 
     # ---- items ----
     def _next_id(self, prefix: str) -> str:
@@ -84,7 +89,7 @@ class ChatTranscript:
 
     # ---- what we do ----
     def add_user(self, text: str, images: int = 0, voice: bool = False) -> List[Dict[str, Any]]:
-        self.turn_text = ""
+        self.turn_text, self.say, self.last_block = "", None, ""
         return [self._put({"id": self._next_id("u"), "kind": "user", "text": text, "images": images, "voice": voice}), self._status(state="busy")]
 
     def add_notice(self, text: str, level: str = "info") -> List[Dict[str, Any]]:
@@ -141,7 +146,8 @@ class ChatTranscript:
         if kind in ("text", "thinking"):
             item_id = f"{self._message}:{index}"
             self._blocks[(self._message, index)] = item_id
-            return [self._put({"id": item_id, "kind": "assistant" if kind == "text" else "thinking", "text": block.get(kind) or "", "streaming": True})]
+            self._raw[item_id] = block.get(kind) or ""
+            return [self._put({"id": item_id, "kind": "assistant" if kind == "text" else "thinking", "text": hide_say(self._raw[item_id]) if kind == "text" else block.get(kind) or "", "streaming": True})]
         if kind == "tool_use":
             item_id = block.get("id") or f"{self._message}:{index}"
             self._blocks[(self._message, index)] = item_id
@@ -156,7 +162,8 @@ class ChatTranscript:
         if item is None:
             return []
         if delta.get("type") == "text_delta" and item["kind"] == "assistant":
-            return [self._set(item_id, text=item["text"] + delta.get("text", ""))]
+            self._raw[item_id] = self._raw.get(item_id, "") + delta.get("text", "")
+            return [self._set(item_id, text=hide_say(self._raw[item_id]))]
         if delta.get("type") == "thinking_delta" and item["kind"] == "thinking":
             return [self._set(item_id, text=item["text"] + delta.get("thinking", ""))]
         return []                                                   # (a tool's input arrives whole in the assistant message)
@@ -171,8 +178,14 @@ class ChatTranscript:
             kind = block.get("type")
             item_id = self._blocks.get((mid, index))
             if kind == "text":
-                text = block.get("text", "")
-                self.turn_text += (("\n" if self.turn_text else "") + text) if text.strip() else ""
+                raw = block.get("text", "")
+                said = find_say(raw)
+                if said:
+                    self.say = said
+                text = hide_say(raw)
+                if text.strip():
+                    self.turn_text += ("\n" if self.turn_text else "") + text
+                    self.last_block = text
                 if item_id and item_id in self._by_id:
                     ops.append(self._set(item_id, text=text, streaming=False))
                 else:
@@ -232,7 +245,7 @@ class ChatTranscript:
             ops.extend(self.add_notice(detail or f"The turn ended: {ev.get('subtype') or 'error'}", "error"))
         ops.append(self._status(state="idle", cost=round(float(self.status.get("cost") or 0) + (cost or 0), 4) if cost is not None else self.status.get("cost"),
                                 session_id=ev.get("session_id") or self.status.get("session_id")))
-        ops.append({"op": "turn_end", "text": self.turn_text, "error": bool(ev.get("is_error"))})
+        ops.append({"op": "turn_end", "text": self.turn_text, "say": self.say, "last": self.last_block, "error": bool(ev.get("is_error"))})
         self._message = None
         return [o for o in ops if o]
 

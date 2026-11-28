@@ -108,7 +108,7 @@ class TestSending:
 
     def test_the_answer_of_a_turn_is_handed_over_for_speaking(self, svc):
         heard = []
-        svc.on_turn_end = lambda text, error: heard.append((text, error))
+        svc.on_turn_end = lambda text, error, **kw: heard.append((text, error))
         say(svc, kind="send", text="q")
         s = svc.sessions[0]
         s.on_event({"type": "assistant", "message": {"id": "m", "content": [{"type": "text", "text": "the answer"}]}})
@@ -313,4 +313,37 @@ class TestVoice:
         assert args[0] == "--settings" and args[2] == "--append-system-prompt-file"
         settings = json.loads(open(args[1], encoding="utf-8").read())
         assert settings["hooks"]["PreToolUse"][0]["hooks"][0]["args"][-1] == "--block-speak"
-        assert "reads every final answer aloud" in open(args[3], encoding="utf-8").read()
+        assert "[say]" in open(args[3], encoding="utf-8").read()
+
+
+class TestSpokenSummary:
+    """Only a summary is read aloud: the [say] sentence, or the start of the last message, never the whole answer."""
+
+    def turn(self, svc, text):
+        say(svc, kind="send", text="q")
+        s = svc.sessions[0]
+        s.on_event({"type": "assistant", "message": {"id": "m", "content": [{"type": "text", "text": text}]}})
+        s.on_event({"type": "result", "subtype": "success", "is_error": False})
+        return [m for t, m in svc.sent if t == "jarvis/sys/speak"]
+
+    def test_the_say_sentence_is_all_that_is_spoken(self, svc):
+        spoken = self.turn(svc, "Here is a long explanation. " * 30 + "\n\n- a\n- b\n\n[say] I fixed the bug and the tests pass.")
+        assert [m["text"] for m in spoken] == ["I fixed the bug and the tests pass."]
+
+    def test_a_say_sentence_that_asks_reopens_the_microphone(self, svc):
+        spoken = self.turn(svc, "Details.\n[say] Want me to retrain the models?")
+        assert spoken[0]["request_reply"] is True
+
+    def test_without_one_only_the_start_of_the_last_message_is_spoken(self, svc):
+        spoken = self.turn(svc, ("Sentence number one is here. " * 40).strip())
+        assert len(spoken) == 1 and len(spoken[0]["text"]) <= 180 and spoken[0]["text"].endswith(".")
+
+    def test_a_say_sentence_is_not_a_place_for_code_or_links(self, svc):
+        spoken = self.turn(svc, "x\n[say] See `config/intents.json` at https://example.com for **details**.")
+        assert spoken[0]["text"] == "See config/intents.json at for details."
+
+    def test_the_summary_helpers(self):
+        from utils.clClaudeSpeech import find_say, hide_say, short_spoken
+        assert find_say("a\n[say] one\nb\n[say]   two  ") == "two" and find_say("nothing") is None and find_say("[say]   ") is None
+        assert hide_say("text\n[say] spoken") == "text" and hide_say("text\n[sa") == "text" and hide_say("a [say] inline stays") == "a [say] inline stays"
+        assert short_spoken("Short one.") == "Short one."

@@ -46,7 +46,7 @@ class TestTextTurn:
     def test_the_turn_end_carries_what_was_said_for_speaking_it(self):
         t = ChatTranscript()
         ops = feed_all(t, TEXT_TURN)
-        assert [o for o in ops if o["op"] == "turn_end"] == [{"op": "turn_end", "text": "Hello", "error": False}]
+        assert [o for o in ops if o["op"] == "turn_end"] == [{"op": "turn_end", "text": "Hello", "say": None, "last": "Hello", "error": False}]
 
     def test_a_message_sent_from_the_window_is_an_item_and_makes_it_busy(self):
         t = ChatTranscript()
@@ -147,3 +147,36 @@ class TestOtherEvents:
         feed_all(t, TEXT_TURN)
         ops = t.clear()
         assert t.items == [] and ops[0]["op"] == "reset"
+
+
+class TestSaySentence:
+    """The chat ends its answers with "[say] <one sentence>": that sentence is what is read aloud, and it is not shown."""
+
+    def test_the_say_line_is_taken_out_of_the_text_and_kept_for_speaking(self):
+        t = ChatTranscript()
+        ops = feed_all(t, [{"type": "assistant", "message": {"id": "m", "content": [{"type": "text", "text": "I changed the file.\n\n- one\n- two\n\n[say] I changed the file and the tests pass."}]}},
+                           {"type": "result", "subtype": "success", "is_error": False}])
+        assert t.items[0]["text"] == "I changed the file.\n\n- one\n- two"
+        end = [o for o in ops if o["op"] == "turn_end"][0]
+        assert end["say"] == "I changed the file and the tests pass." and end["text"].startswith("I changed the file.")
+
+    def test_while_it_streams_the_line_never_shows_not_even_half_of_it(self):
+        t = ChatTranscript()
+        t.feed(stream("message_start", message={"id": "m"}))
+        t.feed(stream("content_block_start", index=0, content_block={"type": "text", "text": ""}))
+        shown = []
+        for piece in ("Done.", "\n\n[", "sa", "y] All ", "good."):
+            t.feed(stream("content_block_delta", index=0, delta={"type": "text_delta", "text": piece}))
+            shown.append(t.items[0]["text"])
+        assert shown == ["Done.", "Done.", "Done.", "Done.", "Done."]
+
+    def test_a_block_that_is_only_the_say_line_is_empty_on_the_page(self):
+        t = ChatTranscript()
+        feed_all(t, [{"type": "assistant", "message": {"id": "m", "content": [{"type": "text", "text": "[say] Finished."}]}}, {"type": "result", "subtype": "success", "is_error": False}])
+        assert t.items[0]["text"] == "" and t.say == "Finished."
+
+    def test_the_next_turn_starts_without_the_old_sentence(self):
+        t = ChatTranscript()
+        feed_all(t, [{"type": "assistant", "message": {"id": "m", "content": [{"type": "text", "text": "x\n[say] old"}]}}])
+        t.add_user("again")
+        assert t.say is None and t.last_block == ""

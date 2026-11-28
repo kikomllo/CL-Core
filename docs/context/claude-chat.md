@@ -46,7 +46,7 @@ main screen kept its 120-column dividers; only a shrink redraws), so a window-sh
   `set_mode {mode}`, `set_model {model}`, `set_speak {on}`.
 - `jarvis/claude/chat/out` `{ops:[...]}`: `reset {items,status}` (a replay, on attach), `upsert {item}`, `status`, `info {commands, models, account}`. In `NO_REPLAY` of `clWebUI.py`.
 - `jarvis/claude/question` `{text}`: **voice** ("ask claude ..."): answered here, shown in the window as "by voice"; keys / control_key / cols payloads (the old Qt widget) are ignored.
-- `jarvis/sys/speak`: the end of every turn is read aloud (Voice chip toggles it; on by default, like the terminal session was). A trailing "?" re-opens the mic.
+- `jarvis/sys/speak`: at the end of every turn **a summary** is read aloud, never the answer: Claude is told (`CHAT_PROMPT`) to end each final answer with one line `[say] <one sentence, at most 20 words>`; the transcript hides that line (also while it streams, even a half-written `[sa`) and keeps it as `turn_end.say`; the service speaks only that (`summary_payload` in `utils/clClaudeSpeech.py`), or, if Claude forgot it, the start of its last message cut to 180 characters. A trailing "?" re-opens the mic. The Voice chip toggles it; on by default, like the terminal session was.
 - `jarvis/claude/chat/online` (retained, last will): while it is true the terminal bridge (`clClaudeBridge.py`) ignores voice questions, so nothing is asked twice; if the chat
   service is off, the terminal bridge answers as before.
 

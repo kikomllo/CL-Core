@@ -126,6 +126,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
     return h("div", { class: "cc-item cc-refwrap" }, h("button", { class: `cc-ref${asking ? " ask" : ""}`, type: "button", onclick: () => openPanel() }, text, h("span", { class: "go" }, " →")));
   }
   function assistantEl(item) {
+    if (!item.text && !item.streaming) return h("div", { class: "cc-item", hidden: true });          // a block that was only its [say] line
     let prev = null;
     for (let i = indexOf(item) - 1; i >= 0; i--) { const k = store.items[i].kind; if (isStep(store.items[i]) || k === "thinking") continue; prev = k; break; }
     const body = h("div", { class: "cc-md" });

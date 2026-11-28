@@ -25,7 +25,7 @@ sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..' if
 from utils.clLogging import setup_logging
 from utils.clChatSession import ChatSession
 from utils.clChatTranscript import ChatTranscript
-from utils.clClaudeSpeech import speech_payload
+from utils.clClaudeSpeech import summary_payload
 
 TOPIC_IN, TOPIC_OUT = "jarvis/claude/chat/in", "jarvis/claude/chat/out"
 TOPIC_QUESTION, TOPIC_ONLINE, TOPIC_SPEAK = "jarvis/claude/question", "jarvis/claude/chat/online", "jarvis/sys/speak"
@@ -34,9 +34,10 @@ CONFIG_DIR = os.path.join(ROOT, "data", "claude_bridge_config")
 FLUSH_S = 0.03                       # streamed text arrives in tiny pieces: a burst goes out as one message
 MODES = ("default", "acceptEdits", "plan", "bypassPermissions")
 CHAT_PROMPT = (
-    "This session is shown in a chat window, and the host application reads every final answer aloud automatically. Do NOT run the speak/TTS command "
-    "from the project's standing instruction. Keep the final answer short and speakable (plain sentences; no tables or code unless asked); anything long "
-    "belongs in the conversation body or in a file, not in the last message."
+    "This session is shown in a chat window with a speaker. Do NOT run the speak/TTS command from the project's standing instruction. Write your answer "
+    "normally for the screen, and end every final answer with ONE last line of the form `[say] <one plain sentence, at most 20 words, saying what you did "
+    "or what you need from the user>`. Only that line is read aloud (and the line is not shown), so it must stand on its own, with no code, paths or "
+    "markdown. Skip the line only when you are in the middle of a task and have not finished."
 )
 
 
@@ -72,15 +73,15 @@ class ClaudeChatService:
         self._timer: Optional[threading.Timer] = None
         self._lock = threading.RLock()
         self._current = None                       # a token for the running session: events and exits of an older one (a "new conversation") are ignored
-        self.on_turn_end: Optional[Callable[[str, bool], None]] = self._speak_turn
+        self.on_turn_end: Optional[Callable[..., None]] = self._speak_turn
 
     @staticmethod
     def _default_factory(on_event, on_exit, **options):
         return ChatSession(on_event, on_exit, cwd=ROOT, config_dir=CONFIG_DIR, extra_args=write_session_files(CONFIG_DIR), **options)
 
-    def _speak_turn(self, text: str, error: bool) -> None:
-        """The end of a turn: its answer, read aloud (the terminal bridge did this for the session in the Claude window)."""
-        payload = None if error or not self.transcript.status.get("speak", True) else speech_payload(text)
+    def _speak_turn(self, text: str, error: bool, say: Optional[str] = None, last: str = "") -> None:
+        """The end of a turn: a summary of it, read aloud: the "[say]" sentence Claude ends its answer with, or the start of its last message."""
+        payload = None if error or not self.transcript.status.get("speak", True) else summary_payload(say, last or text)
         if payload:
             self._publish(TOPIC_SPEAK, json.dumps(payload, ensure_ascii=False))
 
@@ -131,7 +132,7 @@ class ClaudeChatService:
         for op in ops:
             if op.get("op") == "turn_end" and self.on_turn_end:
                 try:
-                    self.on_turn_end(op.get("text", ""), bool(op.get("error")))
+                    self.on_turn_end(op.get("text", ""), bool(op.get("error")), say=op.get("say"), last=op.get("last", ""))
                 except Exception as e:
                     logging.error(f"[CLAUDE CHAT] turn end handler failed: {e}")
         self._queue([op for op in ops if op.get("op") != "turn_end"])
