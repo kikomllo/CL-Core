@@ -68,6 +68,11 @@ function pickDisplay(mode, displays, primaryId, savedId, cursor) {
   return (cursor && displays.find((d) => contains(d.bounds, cursor))) || byId(savedId) || primary;
 }
 
+/** The pointer position that picks the dashboard's monitor, or null for "the saved one". The pointer only counts for a switch the user makes: not the first
+ *  placement of the process (a start opens on the monitor the dashboard was on last), not the first fullscreen after a start in the overlay (`placed`
+ *  false: that is still the start), and not a refit after a monitor was added, removed or resized (`refit`: the dashboard stays where it is). */
+const pointerFor = (mode, { initial = false, refit = false, placed = true } = {}, cursor = null) => (mode === "fullscreen" && !initial && !refit && placed ? cursor : null);
+
 /** What a ui_control payload asks for: "overlay" | "fullscreen" | null (not a mode switch). */
 function modeFromAction(action) {
   return action === "set_overlay" ? "overlay" : action === "set_fullscreen" ? "fullscreen" : null;
@@ -84,4 +89,4 @@ function reloadKind(input) {
   return null;
 }
 
-module.exports = { OVERLAY_W, OVERLAY_H, MARGIN, MODES, FLOAT_MIN, scaleFor, overlayBounds, normalizeState, sanitizeFloating, floatBounds, startMode, pickDisplay, modeFromAction, reloadKind };
+module.exports = { OVERLAY_W, OVERLAY_H, MARGIN, MODES, FLOAT_MIN, scaleFor, overlayBounds, normalizeState, sanitizeFloating, floatBounds, startMode, pickDisplay, pointerFor, modeFromAction, reloadKind };

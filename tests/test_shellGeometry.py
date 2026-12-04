@@ -90,6 +90,29 @@ class TestPickDisplay:
         assert run(self.DISPLAYS + 'console.log(g.pickDisplay("overlay", d, 99, null, null).id)') == 1
 
 
+class TestPointerFor:
+    """The pointer only picks the monitor for a switch the user makes: a start opens where the dashboard was last."""
+    P = '{x:2500,y:100}'
+
+    def pointer(self, mode, opts):
+        return run(f'console.log(JSON.stringify(g.pointerFor("{mode}", {opts}, {self.P})))')
+
+    def test_a_later_switch_to_the_dashboard_follows_the_pointer(self):
+        assert self.pointer("fullscreen", "{placed: true}") == {"x": 2500, "y": 100}
+
+    def test_the_first_placement_of_the_process_ignores_it(self):
+        assert self.pointer("fullscreen", "{initial: true, placed: false}") is None
+
+    def test_the_first_fullscreen_after_a_start_in_the_overlay_is_still_the_start(self):
+        assert self.pointer("fullscreen", "{placed: false}") is None
+
+    def test_a_monitor_added_or_removed_keeps_the_dashboard_where_it_is(self):
+        assert self.pointer("fullscreen", "{refit: true, placed: true}") is None
+
+    def test_the_overlay_never_uses_it(self):
+        assert self.pointer("overlay", "{placed: true}") is None
+
+
 class TestModeFromAction:
     def test_only_the_two_mode_switches_count(self):
         assert run('console.log(JSON.stringify(["set_overlay","set_fullscreen","show_logs",undefined].map(g.modeFromAction)))') == ["overlay", "fullscreen", None, None]

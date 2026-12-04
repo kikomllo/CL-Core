@@ -23,6 +23,7 @@ app.commandLine.appendSwitch("disable-features", "SpareRendererForSitePerProcess
 Menu.setApplicationMenu(null);
 
 let win = null, mode = "overlay", displayId = null, loaded = false;
+let placedFullscreen = false;    // the dashboard has been placed on a monitor in this process: only a later switch follows the pointer (geo.pointerFor)
 let overlayShown = false;        // the page says whether the orb has anything to show; until it does the overlay window stays hidden
 
 function readState() {
@@ -71,7 +72,7 @@ function pagePrepared() {
 
 let switchSeq = 0;
 /** Move and re-flag the window for `next`, tell the page, show it. Never shows anything in test mode. */
-async function setMode(next, initial = false) {
+async function setMode(next, initial = false, refit = false) {
   if (!geo.MODES.includes(next) || !win || win.isDestroyed()) return;
   const seq = ++switchSeq;
   if (!initial && loaded && (TEST || win.isVisible())) {
@@ -79,11 +80,13 @@ async function setMode(next, initial = false) {
     if (seq !== switchSeq || win.isDestroyed()) return;           // a newer switch took over
   }
   const displays = screen.getAllDisplays().map((d) => ({ id: d.id, bounds: d.bounds }));
-  // the first placement goes back to the monitor the dashboard was on (the primary one if that is gone); a later switch opens where the pointer is
-  const picked = geo.pickDisplay(next, displays, screen.getPrimaryDisplay().id, displayId, next === "fullscreen" && !initial ? screen.getCursorScreenPoint() : null);
+  // a start goes back to the monitor the dashboard was on (the primary one if that is gone); a later switch opens where the pointer is
+  const picked = geo.pickDisplay(next, displays, screen.getPrimaryDisplay().id, displayId, geo.pointerFor(next, { initial, refit, placed: placedFullscreen }, next === "fullscreen" ? screen.getCursorScreenPoint() : null));
   const d = screen.getAllDisplays().find((x) => x.id === picked.id) || screen.getPrimaryDisplay();
   mode = next;
-  if (next === "fullscreen") displayId = d.id;
+  if (next === "fullscreen") {
+    displayId = d.id; placedFullscreen = true;
+  }
   const bounds = next === "overlay" ? geo.overlayBounds(d.bounds, d.workArea) : d.bounds;
   win.setBounds(bounds);
   win.setIgnoreMouseEvents(next === "overlay");                          // the overlay never takes a click
@@ -248,7 +251,7 @@ Promise.all([app.whenReady(), acquireLock()]).then(([, locked]) => {
   mode = TEST ? (process.env.JARVIS_SHELL_MODE === "fullscreen" ? "fullscreen" : "overlay") : geo.startMode(saved);
   createWindow();
   if (!TEST) for (const [id, b] of Object.entries(saved.floating)) openFloat(id, b);      // the floating windows come back as the last session left them, on a cold start too
-  const refit = () => { if (loaded) setMode(mode); };                      // a monitor was added, removed or changed its resolution
+  const refit = () => { if (loaded) setMode(mode, false, true); };                      // a monitor was added, removed or changed its resolution
   screen.on("display-added", refit); screen.on("display-removed", refit); screen.on("display-metrics-changed", refit);
   if (PARENT && !TEST) setInterval(() => { try { process.kill(PARENT, 0); } catch { app.quit(); } }, 2000);   // the supervisor killed the launcher: go too
 });
