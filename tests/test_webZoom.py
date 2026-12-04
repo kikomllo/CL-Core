@@ -130,7 +130,7 @@ def test_frames_are_made_of_the_unzoomed_unit_so_a_global_zoom_leaves_them_alone
     inside them scales: frames use --ub (no zoom), content uses --u."""
     ui, main, widget = _read("web", "js", "ui.js"), _read("web", "js", "main.js"), _read("web", "js", "widget-main.js")
     assert 'setProperty("--ub", base + "px")' in main and 'setProperty("--ub", base + "px")' in widget
-    assert "const u = baseUnit(), layout = widgetMode" in ui and "const u = baseUnit(), layouts = loadLayout();" in ui
+    assert "const u = baseUnit(), layout = widgetMode" in ui and "const u = baseUnit(), layouts = loadLayouts();" in ui
     assert "resizeSelf" not in widget, "a floating window's OS window no longer follows the global zoom"
     assert "--ub: 1px;" in web_css()
 

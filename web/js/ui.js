@@ -1,5 +1,7 @@
 // Shared UI helpers: inline-SVG icons (recoloured with currentColor) and the floating-window manager.
 import { toLayout, fromLayout, windowsDrawn } from "./layout-model.js";
+import { parseLayouts } from "./display-model.js";
+import { currentDisplay, fromDisplays } from "./display.js";
 import { wheelScroll, edges, revealOffset } from "./tabstrip-model.js";
 import { getWidget } from "./zoom.js";
 
@@ -76,9 +78,14 @@ const baseUnit = () => parseFloat(getComputedStyle(document.documentElement).get
 export const unit = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--u")) || 1;
 
 // ---------- windows ----------
-const LAYOUT_KEY = "jarvis.layout.v1";
-const loadLayout = () => { try { return JSON.parse(localStorage.getItem(LAYOUT_KEY)) || {}; } catch { return {}; } };
-const saveLayout = (l) => { try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(l)); } catch { /* private mode */ } };
+// Layouts are kept per monitor ({monitor: {window id: layout}}, display.js): a change is saved under the monitor the dashboard is on, and a window that
+// monitor has no layout for yet is drawn from the primary monitor's. v1 was one layout for all monitors: it is read as the last resort.
+const LAYOUT_KEY = "jarvis.layout.v2", OLD_LAYOUT_KEY = "jarvis.layout.v1";
+const readJson = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
+const loadLayouts = () => parseLayouts(readJson(LAYOUT_KEY), readJson(OLD_LAYOUT_KEY));
+const saveLayouts = (l) => { try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(l)); } catch { /* private mode */ } };
+/** The saved layout a window is drawn from on this monitor. */
+const layoutOf = (id, layouts = loadLayouts()) => fromDisplays((k) => layouts[k] && layouts[k][id]);
 // Pin / unpin, like the Qt widgets: a window is pinned (part of the dashboard, hidden with it in the overlay) or unpinned (a window of its
 // own, always on top of other apps, draggable to any monitor, there also while the dashboard is only the overlay). The shell makes the
 // window (shell/main.js); this page is then either the dashboard, or the page of one floating window (widget.html, widgetMode).
@@ -184,7 +191,7 @@ function applyMin(el) {
 /** `at` = {x, y, width, height} in page px puts the window exactly there (a window pinned back from where it floated), instead of at its saved place. */
 export function openWindow(def, at) {
   if (open.has(def.id)) { focus(open.get(def.id).el); return open.get(def.id); }
-  const u = baseUnit(), layout = widgetMode ? undefined : loadLayout()[def.id];
+  const u = baseUnit(), layout = widgetMode ? undefined : layoutOf(def.id);
   const el = h("div", { class: "win panel", "data-id": def.id });
   applyZoom(el);
   // pinned (in the dashboard): the dimmed pin_off icon; unpinned (a window of its own): the bright pin icon, like the Qt widgets. Needs the shell.
@@ -260,10 +267,10 @@ function place(el, x, y) {
   el.style.top = Math.round(Math.max(0, Math.min(y, H - r.height))) + "px";
 }
 function persist(id, el) {
-  const r = el.getBoundingClientRect(), l = loadLayout();
+  const r = el.getBoundingClientRect(), l = loadLayouts();
   if (!r.width || !r.height) return;                    // not drawn (display: none): there is nothing to save
-  l[id] = toLayout(r, baseUnit(), innerWidth, innerHeight);
-  saveLayout(l);
+  (l[currentDisplay()] ||= {})[id] = toLayout(r, baseUnit(), innerWidth, innerHeight);
+  saveLayouts(l);
 }
 function drag(handle, el, done) {
   handle.addEventListener("pointerdown", (e) => {
@@ -294,9 +301,9 @@ function resizeGrip(grip, el, done) {
 function refit() {
   if (widgetMode) return;                              // a floating window fills its own page, it has no saved layout to go back to
   if (!windowsDrawn(document.documentElement.dataset.mode)) return;
-  const u = baseUnit(), layouts = loadLayout();
+  const u = baseUnit(), layouts = loadLayouts();
   open.forEach(({ el }, id) => {
-    const l = layouts[id];
+    const l = layoutOf(id, layouts);
     if (!l) return;
     const r = fromLayout(l, u, innerWidth, innerHeight);
     Object.assign(el.style, { width: r.w + "px", height: r.h + "px", left: r.x + "px", top: r.y + "px" });
@@ -309,4 +316,5 @@ addEventListener("jarvis-widget-zoom", (e) => {                     // one windo
   for (const { el } of open.values()) if (!e.detail || !e.detail.id || el.dataset.id === e.detail.id) { applyZoom(el); requestAnimationFrame(() => applyMin(el)); }
 });
 addEventListener("jarvis-unit", () => { refit(); for (const { el } of open.values()) requestAnimationFrame(() => applyMin(el)); });
+addEventListener("jarvis-display", refit);           // the dashboard moved to another monitor: every window goes to where that monitor keeps it
 addEventListener("jarvis-mode", refit);               // fired by shell.js once the mode changed: the screen the dashboard returns to may differ

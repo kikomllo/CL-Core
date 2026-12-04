@@ -2,6 +2,7 @@
 // does nothing. The shell reports its mode ("overlay": the orb alone in a small click-through box, "fullscreen": the dashboard) as
 // <html data-mode>, which style.css uses; jarvis/sys/ui_control (the keybinds, the tray, a voice command) asks the shell to switch.
 import { bridge } from "./bridge.js";
+import { setDisplay } from "./display.js";
 
 const shell = window.jarvisShell || null;
 export const inShell = !!shell;
@@ -35,6 +36,9 @@ export function startShell(onMode) {
     root.dataset.mode = mode; onMode(mode); window.dispatchEvent(new Event("jarvis-mode"));
     (root.classList.contains("switching") ? unveil() : frames(3)).then(() => window.dispatchEvent(new Event("jarvis-mode-settled")));       // the window has its new size
   };
+  // which monitor the dashboard is on (layouts and zooms are kept per monitor): known before the first paint, and again whenever it moves
+  if (shell.display) setDisplay(shell.display.id, shell.display.primary);
+  if (shell.onDisplay) shell.onDisplay(setDisplay);
   apply(shell.mode);
   shell.onMode(apply);
   bridge.on("jarvis/sys/ui_control", (p) => {

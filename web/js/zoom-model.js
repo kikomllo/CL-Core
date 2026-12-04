@@ -49,3 +49,21 @@ export function parseZoomState(raw) {
   }
   return { global: clampZoom(r.global, GLOBAL_RANGE), widgets };
 }
+
+/** The zoom saved per monitor, {monitor: {global?, widgets: {window id: factor}}}: `raw` is the current store; without one the old single zoom
+ *  (`old`, see parseZoomState) becomes `legacy`'s. A monitor's own `global` is absent until set, and its window zooms keep a 1 (a reset on this
+ *  monitor must not fall back to another monitor's zoom). */
+export function parseZoomStore(raw, old, legacy = "_") {
+  const objects = (o) => (o && typeof o === "object" && !Array.isArray(o) ? o : null);
+  const cur = objects(raw);
+  if (!cur) return objects(old) ? { [legacy]: parseZoomState(old) } : {};
+  const out = {};
+  for (const [key, v] of Object.entries(cur)) {
+    if (!objects(v)) continue;
+    const widgets = {};
+    for (const [id, z] of Object.entries(objects(v.widgets) || {})) if (/^[\w-]{1,64}$/.test(id) && Number(z) > 0) widgets[id] = clampZoom(z, WIDGET_RANGE);
+    out[key] = { widgets };
+    if (Number(v.global) > 0) out[key].global = clampZoom(v.global, GLOBAL_RANGE);
+  }
+  return out;
+}

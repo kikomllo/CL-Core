@@ -86,6 +86,7 @@ async function setMode(next, initial = false, refit = false) {
   mode = next;
   if (next === "fullscreen") {
     displayId = d.id; placedFullscreen = true;
+    win.webContents.send("shell:display", String(d.id), String(screen.getPrimaryDisplay().id));      // before the resize: the page keeps layouts and zooms per monitor and must lay out from this one's
   }
   const bounds = next === "overlay" ? geo.overlayBounds(d.bounds, d.workArea) : d.bounds;
   win.setBounds(bounds);
@@ -228,6 +229,10 @@ async function runTest() {
 }
 
 ipcMain.on("shell:get-mode", (e) => { e.returnValue = win && e.sender === win.webContents ? mode : "widget"; });
+ipcMain.on("shell:get-display", (e) => {      // {id, primary} of the monitor the dashboard is on; null: unknown, or that monitor is gone
+  const known = win && e.sender === win.webContents && screen.getAllDisplays().some((d) => d.id === displayId);
+  e.returnValue = known ? { id: String(displayId), primary: String(screen.getPrimaryDisplay().id) } : null;
+});
 ipcMain.on("shell:get-reboot", (e) => { e.returnValue = process.env.JARVIS_REBOOT === "1"; });
 ipcMain.on("shell:set-mode", (_e, next) => setMode(next));
 // The overlay is only a window while the orb shows something: hidden, it costs no frames and no compositing, and nothing is on screen at rest.

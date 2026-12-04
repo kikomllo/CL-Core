@@ -89,6 +89,7 @@ The one place to see what is still to implement. Updated 2026-11-25. Each item s
 - [x] Start on login setting (Windows Startup shortcut, Linux XDG autostart): `c3af532`
 - [x] Spotify queue-jump backend and the stale-title fix: `35ec7a8`
 - [x] Clickable Up Next rows and drawer state kept across a restart: `b555951`
+- [x] Web UI: the dashboard opens on the monitor it was last on (the primary one if gone) and keeps window positions, sizes and zoom levels per monitor, a monitor with nothing set for a window using the previous monitor's values. (`web_ui_plan.md` "Window layout")
 - [x] Responsive layout and a layout per monitor: `d4a3f54`
 - [x] Live Logs widget reads only the tail, condensed by default: `5914868`
 - [x] Ultron voice picked by the skin and loudness-matched; dataset audit tools: `75fba4c`, `eaa0991`

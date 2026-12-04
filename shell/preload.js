@@ -5,6 +5,8 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("jarvisShell", {
   mode: ipcRenderer.sendSync("shell:get-mode"),
   reboot: ipcRenderer.sendSync("shell:get-reboot"),                                  // started as a restart (not a cold start): the page puts its open windows back
+  display: ipcRenderer.sendSync("shell:get-display"),                                 // the monitor the dashboard is on ({id, primary}, or null): the page keeps layouts and zooms per monitor
+  onDisplay: (fn) => { ipcRenderer.on("shell:display", (_e, id, primary) => fn(id, primary)); },
   setMode: (mode) => ipcRenderer.send("shell:set-mode", mode),
   setVisible: (visible) => ipcRenderer.send("shell:set-visible", !!visible),         // the overlay window is hidden while the orb shows nothing
   onMode: (fn) => { ipcRenderer.on("shell:mode", (_event, mode) => fn(mode)); },

@@ -1,17 +1,38 @@
 // The zoom state and its input (keys, Ctrl+wheel, a badge that says the level). The maths is in zoom-model.js. The state is kept in localStorage,
 // which the dashboard and every floating window share, so a change in one reaches the others through the "storage" event.
-import { clampZoom, stepZoom, wheelSteps, zoomKey, parseZoomState, percent, WIDGET_RANGE, TERMINAL_RANGE, TERMINAL_DEFAULT } from "./zoom-model.js";
+import { clampZoom, stepZoom, wheelSteps, zoomKey, parseZoomStore, percent, WIDGET_RANGE, TERMINAL_RANGE, TERMINAL_DEFAULT } from "./zoom-model.js";
+import { currentDisplay, displayChain, fromDisplays } from "./display.js";
 
-const KEY = "jarvis.zoom.v1";
-const load = () => { try { return parseZoomState(JSON.parse(localStorage.getItem(KEY))); } catch { return parseZoomState(null); } };
-let state = load();
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch { /* private mode */ } };
-const announce = () => window.dispatchEvent(new CustomEvent("jarvis-zoom", { detail: { global: state.global } }));
+// The zoom is kept per monitor: the global zoom and each window's own, written under the monitor the dashboard is on. A monitor with no value of its
+// own for one of them uses the one from the monitor used before it (display-model.js), so a new monitor starts out like the last one.
+const KEY = "jarvis.zoom.v2", OLD_KEY = "jarvis.zoom.v1";
+const read = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
+const load = () => parseZoomStore(read(KEY), read(OLD_KEY));
+let store = load();
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(store)); } catch { /* private mode */ } };
+const own = () => (store[currentDisplay()] ||= { widgets: {} });
 
-export const getGlobal = () => state.global;
+export const getGlobal = () => fromDisplays((k) => store[k] && store[k].global) ?? 1;
+/** The zoom of one window (1 = none): only its content scales, its frame stays what it is. It multiplies the global zoom. */
+export const getWidget = (id) => fromDisplays((k) => store[k] && store[k].widgets && store[k].widgets[id]) ?? 1;
+
+const announce = () => window.dispatchEvent(new CustomEvent("jarvis-zoom", { detail: { global: getGlobal() } }));
+const announceWidget = (id) => window.dispatchEvent(new CustomEvent("jarvis-widget-zoom", { detail: { id } }));
+
+// What is zoomed right now, to tell what changed after the store was changed here, by another window, or by a move to another monitor.
+const widgetIds = () => new Set(displayChain().flatMap((k) => Object.keys((store[k] && store[k].widgets) || {})));
+const snapshot = () => ({ global: getGlobal(), widgets: Object.fromEntries([...widgetIds()].map((id) => [id, getWidget(id)])) });
+let last = snapshot();
+function refresh() {
+  const now = snapshot(), before = last;
+  last = now;
+  if (before.global !== now.global) announce();
+  for (const id of new Set([...Object.keys(before.widgets), ...Object.keys(now.widgets)])) if ((before.widgets[id] || 1) !== (now.widgets[id] || 1)) announceWidget(id);
+}
 
 // The shell terminal's own zoom: a factor on its text size, on top of the global and the window's zoom. Ctrl + / - / 0 and Ctrl+wheel act on it while the
-// pointer or the keyboard is in a terminal (.cl-term), on the rest of the UI everywhere else. Kept in localStorage like the others, shared by every window.
+// pointer or the keyboard is in a terminal (.cl-term), on the rest of the UI everywhere else. Kept in localStorage like the others, shared by every window
+// (and by every monitor).
 const TERM_KEY = "jarvis.zoom.terminal.v1";
 const loadTerminal = () => { try { const n = Number(JSON.parse(localStorage.getItem(TERM_KEY))); return n > 0 ? clampZoom(n, TERMINAL_RANGE) : TERMINAL_DEFAULT; } catch { return TERMINAL_DEFAULT; } };
 let terminal = loadTerminal();
@@ -25,40 +46,33 @@ export function setTerminal(z) {
 }
 const inTerminal = (el) => !!(el && el.closest && el.closest(".cl-term"));
 
-/** Sets the zoom of the whole UI (the unit follows, and the windows with it). */
+/** Sets the zoom of the whole UI on this monitor (the unit follows, and the windows with it). */
 export function setGlobal(z) {
   const n = clampZoom(z);
-  if (n === state.global) return;
-  state.global = n; save(); announce();
+  if (own().global === n) return;                 // set on this monitor already (a value equal to the inherited one is still kept: it stops following the primary)
+  own().global = n; save(); refresh();
 }
-
-const announceWidget = (id) => window.dispatchEvent(new CustomEvent("jarvis-widget-zoom", { detail: { id } }));
-
-/** The zoom of one window (1 = none): only its content scales, its frame stays what it is. It multiplies the global zoom. */
-export const getWidget = (id) => state.widgets[id] || 1;
 
 export function setWidget(id, z) {
   const n = clampZoom(z, WIDGET_RANGE);
-  if (n === getWidget(id)) return;
-  if (n === 1) delete state.widgets[id]; else state.widgets[id] = n;
-  save(); announceWidget(id);
+  if (own().widgets[id] === n) return;
+  own().widgets[id] = n; save(); refresh();
 }
 
-/** Back to no zoom for every window. */
+/** Back to no zoom for every window, on this monitor. */
 export function resetWidgets() {
-  const ids = Object.keys(state.widgets);
+  const ids = [...widgetIds()].filter((id) => getWidget(id) !== 1);
   if (!ids.length) return;
-  state.widgets = {}; save();
-  ids.forEach(announceWidget);
+  for (const id of ids) own().widgets[id] = 1;
+  save(); refresh();
 }
 
 addEventListener("storage", (e) => {                                  // another window of the UI changed something: tell this one what differs
   if (e.key === TERM_KEY) { const n = loadTerminal(); if (n !== terminal) { terminal = n; window.dispatchEvent(new Event("jarvis-term-zoom")); } return; }
   if (e.key !== KEY) return;
-  const before = state; state = load();
-  if (before.global !== state.global) announce();
-  for (const id of new Set([...Object.keys(before.widgets), ...Object.keys(state.widgets)])) if ((before.widgets[id] || 1) !== getWidget(id)) announceWidget(id);
+  store = load(); refresh();
 });
+addEventListener("jarvis-display", refresh);                          // the dashboard moved to another monitor: its zooms apply
 
 // ---------------------------------------------------------------- the badge
 let badge = null, badgeTimer = null;
@@ -75,7 +89,7 @@ function showBadge(text, onReset) {
 }
 const showWidgetBadge = (id, title) => showBadge(`${title} ${percent(getWidget(id))} %`, () => { setWidget(id, 1); showWidgetBadge(id, title); });
 const showTerminalBadge = () => showBadge(`Terminal ${percent(terminal)} %`, () => { setTerminal(TERMINAL_DEFAULT); showTerminalBadge(); });
-const showGlobalBadge = () => showBadge(`Zoom ${percent(state.global)} %`, () => { setGlobal(1); showGlobalBadge(); });
+const showGlobalBadge = () => showBadge(`Zoom ${percent(getGlobal())} %`, () => { setGlobal(1); showGlobalBadge(); });
 
 // ---------------------------------------------------------------- input
 /** Ctrl + / - / 0 and Ctrl+Alt+wheel zoom the whole UI; Ctrl+wheel over empty space does too, and over a window it zooms that window alone.
@@ -103,7 +117,7 @@ export function startZoomInput({ enabled = () => document.documentElement.datase
       setWidget(win.dataset.id, z); showWidgetBadge(win.dataset.id, (win.querySelector(".win-title") || {}).textContent || "Window");
       return;
     }
-    let z = state.global;
+    let z = getGlobal();
     for (let i = 0; i < Math.abs(r.steps); i++) z = stepZoom(z, Math.sign(r.steps));
     setGlobal(z); showGlobalBadge();
   }, { passive: false, capture: true });
@@ -116,7 +130,7 @@ export function startZoomInput({ enabled = () => document.documentElement.datase
       showTerminalBadge();
       return;
     }
-    setGlobal(k === "reset" ? 1 : stepZoom(state.global, k === "in" ? 1 : -1));
+    setGlobal(k === "reset" ? 1 : stepZoom(getGlobal(), k === "in" ? 1 : -1));
     showGlobalBadge();
   }, true);
 }
