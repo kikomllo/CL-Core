@@ -160,34 +160,3 @@ class TestGlitch:
         rows = new_glitch(head.h, random.Random(3))
         assert any(rows)
         assert np.abs(render(head, 0.0).astype(int) - render(head, 0.0, glitch=rows).astype(int)).max() > 30
-
-
-def run_in_skin(skin, code):
-    env = dict(os.environ, JARVIS_THEME=skin, QT_QPA_PLATFORM="offscreen")
-    res = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, %r)\n%s" % (SRC, code)],
-                         capture_output=True, text=True, env=env, timeout=90)
-    assert res.returncode == 0, res.stderr[-800:]
-    return res.stdout.strip().splitlines()[-1]
-
-
-VIS = ("from PyQt6.QtWidgets import QApplication\napp = QApplication([])\n"
-       "from clUIScalerInjector import inject_scaler\ninject_scaler()\nimport clUI\n"
-       "v = clUI.JarvisVisualizer()\nv.resizeUnscaled(600, 600)\nv.is_fullscreen = True\n")
-
-
-class TestInTheVisualizer:
-    def test_only_the_ultron_skin_has_a_head(self):
-        assert run_in_skin("jarvis", VIS + "print(v.head is None)") == "True"
-        assert run_in_skin("ultron", VIS + "print(v.head is None)") == "False"
-
-    def test_the_level_follows_the_speech_volume_quickly_and_releases_slowly(self):
-        out = run_in_skin("ultron", VIS + "v.state='SPEAKING'\nv.set_volume(100)\nv.amplitude = v.target_amplitude\n"
-                                           "v.update_animation(); a = v.talk_level\n"
-                                           "v.set_volume(0); v.amplitude = v.target_amplitude; v.update_animation(); b = v.talk_level\n"
-                                           "print(a > 0.3, 0 < b < a)")
-        assert out == "True True"
-
-    def test_it_paints_without_error_in_every_state(self):
-        out = run_in_skin("ultron", VIS + "v.current_opacity = 1.0\nfor st in ('IDLE','LISTENING','RECORDING','PROCESSING','SPEAKING'):\n"
-                                           "    v.state = st; v.talk_level = 0.7; v.grab()\nprint('ok')")
-        assert out == "ok"

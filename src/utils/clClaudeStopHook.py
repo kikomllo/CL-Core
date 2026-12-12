@@ -1,11 +1,7 @@
-"""Hooks for the bridged Claude session, launched by the CLI itself (see
-clPtyBridge.py's --settings), never run by hand. Must stay quiet and never
-crash -- a hook failure would surface inside the TUI.
+"""PreToolUse hook for the Claude chat sessions, launched by the CLI itself (see clClaudeChat.py's settings file), never run by hand.
+Must stay quiet and never crash.
 
-  (no args)      Stop hook: forward the finished turn's final answer to MQTT
-                 so the bridge can speak it.
-  --block-speak  PreToolUse hook: refuse the standing "speak a summary" shell
-                 command, since the bridge already speaks every answer.
+  --block-speak  refuse the standing "speak a summary" shell command, since the chat already speaks every answer itself.
 """
 import json
 import sys
@@ -16,13 +12,6 @@ BLOCK_MESSAGE = (
 )
 
 
-def extract_reply(stdin_text: str) -> str:
-    try:
-        return str(json.loads(stdin_text).get("last_assistant_message") or "").strip()
-    except (json.JSONDecodeError, AttributeError):
-        return ""
-
-
 def is_speak_command(stdin_text: str) -> bool:
     try:
         command = json.loads(stdin_text).get("tool_input", {}).get("command", "")
@@ -31,21 +20,10 @@ def is_speak_command(stdin_text: str) -> bool:
     return "jarvis/sys/speak" in str(command)
 
 
-def forward_reply() -> None:
-    text = extract_reply(sys.stdin.read())
-    if not text:
-        return
-    import paho.mqtt.publish as publish
-    publish.single("jarvis/claude/reply", json.dumps({"text": text}), hostname="localhost")
-
-
 if __name__ == "__main__":
     try:
-        if "--block-speak" in sys.argv:
-            if is_speak_command(sys.stdin.read()):
-                print(BLOCK_MESSAGE, file=sys.stderr)
-                sys.exit(2)
-        else:
-            forward_reply()
+        if "--block-speak" in sys.argv and is_speak_command(sys.stdin.read()):
+            print(BLOCK_MESSAGE, file=sys.stderr)
+            sys.exit(2)
     except Exception:
         pass

@@ -25,12 +25,12 @@ def check_ecosystem():
                 print(f"[\033[91mCRASHED\033[0m] {name} ({status})")
                 crashed.append(name)
                 
-    print("\n--- NATIVE UI STATUS ---")
+    print("\n--- DESKTOP SHELL STATUS ---")
     try:
         if CURRENT_OS == "windows":
             if shutil.which("wmic"):
                 ui_res = subprocess.run(
-                    ["wmic", "process", "where", "commandline like '%src/clUI.py%'", "get", "processid"],
+                    ["wmic", "process", "where", "commandline like '%src/clShell.py%'", "get", "processid"],
                     capture_output=True, text=True
                 )
                 ui_running = any(line.strip().isdigit() for line in ui_res.stdout.splitlines())
@@ -38,18 +38,18 @@ def check_ecosystem():
                 # wmic is deprecated -- Get-CimInstance is its replacement.
                 ps_cmd = (
                     "(Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" "
-                    "| Where-Object { $_.CommandLine -like '*src/clUI.py*' }).ProcessId"
+                    "| Where-Object { $_.CommandLine -like '*src/clShell.py*' }).ProcessId"
                 )
                 ui_res = subprocess.run(["powershell", "-NoProfile", "-Command", ps_cmd], capture_output=True, text=True)
                 ui_running = any(line.strip().isdigit() for line in ui_res.stdout.splitlines())
         else:
-            ui_res = subprocess.run(["pgrep", "-f", "src/clUI.py"], capture_output=True, text=True)
+            ui_res = subprocess.run(["pgrep", "-f", "src/clShell.py"], capture_output=True, text=True)
             ui_running = ui_res.returncode == 0
 
         if ui_running:
-            print("[\033[92mOK\033[0m] Native UI is running.")
+            print("[\033[92mOK\033[0m] Desktop shell is running.")
         else:
-            print("[\033[91mCRASHED\033[0m] Native UI is NOT running.")
+            print("[\033[91mCRASHED\033[0m] Desktop shell is NOT running.")
     except Exception:
         pass
 

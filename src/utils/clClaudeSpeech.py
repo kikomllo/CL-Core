@@ -1,5 +1,5 @@
 """What a Claude answer sounds like: markdown turned into something worth reading aloud, and the speak message the TTS and the daemon expect.
-Shared by the terminal bridge (clClaudeBridge.py) and the chat service (clClaudeChat.py)."""
+Used by the chat service (clClaudeChat.py)."""
 import re
 from typing import Optional
 
@@ -62,12 +62,3 @@ def summary_payload(say: Optional[str], last: str = "") -> Optional[dict]:
     if not text:
         return None
     return {"text": text, "claude_session": True, "request_reply": text.endswith("?")}
-
-
-def speech_payload(raw: str) -> Optional[dict]:
-    """The message for jarvis/sys/speak, or None when there is nothing worth saying. A trailing question re-opens the mic (the daemon's claude_reply
-    context) so the user can just answer. Deliberately not ignore_silent: silent mode mutes this too."""
-    spoken = speakable_text(raw)
-    if not spoken:
-        return None
-    return {"text": spoken, "claude_session": True, "request_reply": spoken.endswith("?")}

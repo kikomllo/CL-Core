@@ -2,8 +2,8 @@
 
 `settings.theme` in core.json picks the skin ("jarvis" = the colours as written, nothing changes; "ultron" = red and
 black). Rather than a second copy of every colour, the skin is a deterministic mapping of the colours the code already
-uses, applied in three places: `Theme`'s constants, every widget stylesheet (clUIScalerInjector), and painted `QColor`s
-(clSkinQt). Pure Python, no Qt, so every process (the tray icon too) can use it.
+uses, applied to the web stylesheet (clWebUI serves recolor_css over web/css) and to the colours the page builds in JS (web/js/skin.js).
+Pure Python, no Qt, so every process (the tray icon too) can use it.
 
 The mapping only touches the warm family the UI is built from; greens, blues, whites, greys and brand colours (Spotify
 green, Discord blue ...) pass through untouched. It is idempotent -- a colour that was already skinned maps to itself --

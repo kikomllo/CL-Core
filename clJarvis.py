@@ -111,20 +111,18 @@ def stream_reader(container_name, pipe):
 
 # --- NATIVE HOST SERVICES (not in Docker) ---
 NATIVE_SERVICES = [
-    ("UI",        "src/clUI.py"),
     ("Keybinds",  "src/clKeybinds.py"),
     ("Utilities", "src/clUtilities.py"),
     ("Updater",   "src/clUpdater.py"),
     ("Tray Icon", "src/clTrayIcon.py"),
 ]
 
-NATIVE_SERVICES.append(("Claude Bridge", "src/clClaudeBridge.py"))
 NATIVE_SERVICES.append(("Monitor", "src/clMonitor.py"))
 NATIVE_SERVICES.append(("Automation", "src/clAutomation.py"))
 NATIVE_SERVICES.append(("Web UI", "src/clWebUI.py"))      # the HTML dashboard (http://127.0.0.1:8765/); "Web UI": false in modules.json turns it off
 NATIVE_SERVICES.append(("Console", "src/clConsole.py"))      # the dashboard's full terminal: one real shell as a stream (web/js/console.js); "Console": false in modules.json turns it off
 NATIVE_SERVICES.append(("Claude Chat", "src/clClaudeChat.py"))      # the dashboard's Claude window: Claude Code in its headless streaming mode, as topics (web/js/claude-chat.js); "Claude Chat": false in modules.json turns it off
-NATIVE_SERVICES.append(("Desktop Shell", "src/clShell.py"))      # the window that shows the Web UI (shell/, Electron); replaces "UI" (the Qt dashboard) unless it is not installed
+NATIVE_SERVICES.append(("Desktop Shell", "src/clShell.py"))      # the window that shows the Web UI (shell/, Electron); switched off for the run when it is not installed
 
 def load_modules_config():
     global NATIVE_SERVICES
@@ -133,7 +131,7 @@ def load_modules_config():
         with open(config_path, "r", encoding="utf-8") as f:
             cfg = json.load(f)
     except Exception:
-        cfg = {"native": {"UI": True, "Keybinds": True, "Utilities": True}, "docker": {}}
+        cfg = {"native": {"Web UI": True, "Desktop Shell": True, "Keybinds": True, "Utilities": True}, "docker": {}}
         
     # Force Docker services to run natively (Docker scrapped)
     docker_to_native = {
@@ -152,7 +150,7 @@ def load_modules_config():
                 NATIVE_SERVICES.append((n_desc, n_script))
             cfg["docker"][d_key] = False
 
-    # The desktop shell replaces the Qt dashboard; if it is switched on but not installed, the Qt dashboard runs instead.
+    # If the desktop shell is switched on but not installed, it is switched off and the dashboard stays reachable in a browser.
     try:
         from clShellSupport import shell_available, choose_ui
         cfg["native"], note = choose_ui(cfg.get("native", {}), shell_available())
@@ -266,7 +264,7 @@ def start_native(desc, filename, is_reboot=False):
     print(f"[SUPERVISOR] Launching {filename}...")
     env = os.environ.copy()
     env["JARVIS_ECOSYSTEM"] = "1"
-    # Tells clUI.py whether to restore last-saved mode (reboot/crash-recovery/
+    # Tells the desktop shell whether to restore last-saved mode (reboot/crash-recovery/
     # restart) or always open in overlay (a genuine cold start).
     env["JARVIS_REBOOT"] = "1" if is_reboot else "0"
     # numpy's BLAS backend (OpenBLAS/MKL) reserves a thread-pool buffer sized
@@ -296,14 +294,7 @@ def stop_native(filename):
     if filename in PROCESSES:
         proc = PROCESSES.pop(filename)
         if proc.poll() is None:
-            if "clUI.py" in filename:
-                try:
-                    if client is not None:
-                        client.publish("jarvis/sys/ui_control", json.dumps({"action": "save_state"}))
-                    time.sleep(1.0)
-                except Exception as e:
-                    print(f"[SUPERVISOR] Failed to send save_state to UI: {e}")
-            elif "clSpotify.py" in filename:
+            if "clSpotify.py" in filename:
                 # Restore volume before killing the process, in case ducking is active.
                 try:
                     if client is not None:
@@ -375,7 +366,7 @@ def on_message(client, userdata, msg):
         except Exception:
             pass
 
-    if DEBUG_MQTT and topic not in ["jarvis/sys/volume", "jarvis/sys/audio_process", "jarvis/sensor/mic_vol", "jarvis/claude/screen"]:
+    if DEBUG_MQTT and topic not in ["jarvis/sys/volume", "jarvis/sys/audio_process", "jarvis/sensor/mic_vol"]:
         print(f"\r\033[K\033[36m[DEBUG-MQTT] [CH: {topic}] {payload_str}\033[0m")
 
     if topic == "jarvis/sys/manager":

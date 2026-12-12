@@ -31,7 +31,7 @@ class TestNativeUiStatusWindowsWithWmic:
 
         check_ecosystem()
 
-        assert "Native UI is running." in capsys.readouterr().out
+        assert "Desktop shell is running." in capsys.readouterr().out
 
     def test_reports_crashed_when_no_process_id_found(self, mocker, capsys):
         mocker.patch("clHealth.CURRENT_OS", "windows")
@@ -43,7 +43,7 @@ class TestNativeUiStatusWindowsWithWmic:
 
         check_ecosystem()
 
-        assert "Native UI is NOT running." in capsys.readouterr().out
+        assert "Desktop shell is NOT running." in capsys.readouterr().out
 
 
 class TestNativeUiStatusWindowsWithoutWmic:
@@ -60,10 +60,10 @@ class TestNativeUiStatusWindowsWithoutWmic:
 
         check_ecosystem()
 
-        assert "Native UI is running." in capsys.readouterr().out
+        assert "Desktop shell is running." in capsys.readouterr().out
         ps_call = next(c for c in mock_run.call_args_list if c.args[0][0] == "powershell")
         assert "Get-CimInstance" in ps_call.args[0][-1]
-        assert "clUI.py" in ps_call.args[0][-1]
+        assert "clShell.py" in ps_call.args[0][-1]
 
     def test_reports_crashed_when_powershell_finds_nothing(self, mocker, capsys):
         mocker.patch("clHealth.CURRENT_OS", "windows")
@@ -75,7 +75,7 @@ class TestNativeUiStatusWindowsWithoutWmic:
 
         check_ecosystem()
 
-        assert "Native UI is NOT running." in capsys.readouterr().out
+        assert "Desktop shell is NOT running." in capsys.readouterr().out
 
 
 class TestNativeUiStatusLinux:
@@ -88,7 +88,7 @@ class TestNativeUiStatusLinux:
 
         check_ecosystem()
 
-        assert "Native UI is running." in capsys.readouterr().out
+        assert "Desktop shell is running." in capsys.readouterr().out
 
     def test_reports_crashed_when_pgrep_finds_nothing(self, mocker, capsys):
         mocker.patch("clHealth.CURRENT_OS", "linux")
@@ -99,4 +99,4 @@ class TestNativeUiStatusLinux:
 
         check_ecosystem()
 
-        assert "Native UI is NOT running." in capsys.readouterr().out
+        assert "Desktop shell is NOT running." in capsys.readouterr().out

@@ -1,6 +1,5 @@
 {
   "native": {
-    "UI": false,
     "Keybinds": true,
     "Utilities": true,
     "Updater": true,

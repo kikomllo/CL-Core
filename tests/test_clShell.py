@@ -62,21 +62,21 @@ class TestSandboxFlag:
 
 class TestChooseUi:
     def test_the_shell_runs_when_it_is_installed(self):
-        native, note = support.choose_ui({"UI": False, "Desktop Shell": True}, True)
-        assert native == {"UI": False, "Desktop Shell": True} and note is None
+        native, note = support.choose_ui({"Web UI": True, "Desktop Shell": True}, True)
+        assert native == {"Web UI": True, "Desktop Shell": True} and note is None
 
-    def test_the_qt_dashboard_takes_over_when_it_is_not(self):
-        native, note = support.choose_ui({"UI": False, "Desktop Shell": True}, False)
-        assert native == {"UI": True, "Desktop Shell": False} and "Qt dashboard" in note
+    def test_a_missing_shell_is_switched_off_and_the_browser_is_pointed_at(self):
+        native, note = support.choose_ui({"Web UI": True, "Desktop Shell": True}, False)
+        assert native == {"Web UI": True, "Desktop Shell": False} and "browser" in note
 
     def test_a_shell_switched_off_is_left_alone(self):
-        native, note = support.choose_ui({"UI": True, "Desktop Shell": False}, False)
-        assert native == {"UI": True, "Desktop Shell": False} and note is None
+        native, note = support.choose_ui({"Web UI": True, "Desktop Shell": False}, False)
+        assert native == {"Web UI": True, "Desktop Shell": False} and note is None
 
     def test_the_input_is_not_modified(self):
-        original = {"UI": False, "Desktop Shell": True}
+        original = {"Web UI": True, "Desktop Shell": True}
         support.choose_ui(original, False)
-        assert original == {"UI": False, "Desktop Shell": True}
+        assert original == {"Web UI": True, "Desktop Shell": True}
 
 
 class TestLauncher:

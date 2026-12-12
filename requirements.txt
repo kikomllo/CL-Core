@@ -113,15 +113,12 @@ pycaw==20251023 ; sys_platform == 'win32'
 comtypes ; sys_platform == 'win32'
 winsdk==1.0.0b10 ; sys_platform == 'win32'
 psutil ; sys_platform == 'win32'
-# ConPTY wrapper + terminal emulator for the Windows side of the Claude
-# terminal bridge -- tmux does both jobs natively on Linux, so these are
-# Windows-only.
+# ConPTY wrapper for the dashboard's shell terminal (src/clConsole.py) on
+# Windows; Linux uses the standard pty module.
 pywinpty ; sys_platform == 'win32'
-pyte ; sys_platform == 'win32'
 
-# The Claude terminal bridge (src/clClaudeBridge.py) also needs two things this
-# file can't install, since neither is a pip package: the `claude` CLI itself
-# (an npm global package) on both OSes, and `tmux` on Linux only. boot.py
-# auto-installs both (apt for tmux/npm on Linux, winget for Node/npm on
-# Windows, then `npm install -g @anthropic-ai/claude-code` either way) --
-# see _ensure_linux_system_packages()/_ensure_claude_cli() there.
+# The Claude chat service (src/clClaudeChat.py) also needs something this file
+# can't install, since it is not a pip package: the `claude` CLI itself (an npm
+# global package) on both OSes. boot.py auto-installs it (apt for npm on Linux,
+# winget for Node/npm on Windows, then `npm install -g @anthropic-ai/claude-code`
+# either way) -- see _ensure_linux_system_packages()/_ensure_claude_cli() there.

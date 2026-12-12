@@ -20,6 +20,7 @@ import { claudeWindow } from "./claude.js";
 import { spotifyWindow } from "./spotify-browser.js";
 import { startCalendar } from "./calendar.js";
 import { startShell, currentMode } from "./shell.js";
+import { startActivity } from "./activity.js";
 import { bindPillLabel } from "./pillmarquee.js";
 import { startBoot } from "./boot.js";
 import "./lyrics.js";
@@ -118,7 +119,7 @@ cmd.addEventListener("keydown", (e) => {
 startAudioPills(document.getElementById("audio-pills"));
 const calendar = startCalendar();
 if (new URLSearchParams(location.search).get("open")?.split(",").includes("calendar")) calendar.toggle(true);
-setUnit(); addEventListener("resize", setUnit); addEventListener("jarvis-zoom", setUnit); startZoomInput();
+setUnit(); addEventListener("resize", setUnit); addEventListener("jarvis-zoom", setUnit); startZoomInput(); startActivity(bridge);
 startShell(setUnit);          // in the desktop shell: <html data-mode> follows the window's mode, ui_control switches it
 startOrb(document.getElementById("orb"), () => U);
 const boot = startBoot();     // the startup cover: windows and dock wait until the system is online (jarvis/sys/boot_state)

@@ -17,7 +17,7 @@ turns them into a list of items (messages, tool calls, permission requests), and
         {"op":"sessions","list":[{"id","title"}],"selected"?,"created"?,"nonce"?,"closed"?} | {"op":"info","info"} | {"op":"limits","limits"}   (a session's status holds its model, permission mode and voice setting)
   jarvis/claude/question  {"text": ...}  a question asked by voice (the daemon's "ask claude ..."): answered in the selected session, shown in the window
   jarvis/sys/speak        the end of a turn: a summary, read aloud (utils/clClaudeSpeech.py)
-  jarvis/claude/chat/online {"online": bool} (retained, with a last will): tells the terminal bridge to leave the voice questions to this service
+  jarvis/claude/chat/online {"online": bool} (retained, with a last will): tells the daemon whether this service can take voice questions (it asks the supervisor to start it when it cannot)
 A session's process starts when a window attaches (the selected one) or a message arrives, in the project folder with the bridge's own CLAUDE_CONFIG_DIR.
 The sessions survive a restart of the service (data/claude_chat_sessions.json: which tabs there are, their names, the model, permission mode and voice setting of each,
 and the CLI's id of each conversation): the process is started
@@ -473,7 +473,7 @@ def main() -> None:
     def on_message(c, userdata, msg):
         service.handle(msg.topic, msg.payload.decode("utf-8", "replace"))
 
-    client.will_set(TOPIC_ONLINE, json.dumps({"online": False}), qos=1, retain=True)      # gone: the terminal bridge takes the voice questions again
+    client.will_set(TOPIC_ONLINE, json.dumps({"online": False}), qos=1, retain=True)      # gone: the daemon notices and restarts this service when a voice question for Claude arrives
     client.on_connect, client.on_message = on_connect, on_message
     client.connect("localhost", 1883, 60)
     try:

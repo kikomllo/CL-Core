@@ -44,7 +44,6 @@ def _ensure_linux_system_packages() -> None:
     build-tools check below."""
     required = {
         "pactl": "pulseaudio-utils",  # per-app volume mixer (clTerminal.py's *_linux app-volume functions)
-        "tmux": "tmux",  # Claude terminal bridge's Linux backend (src/utils/clClaudeTmuxBridge.py)
         "npm": "npm",  # installs the `claude` CLI itself -- see _ensure_claude_cli() below
     }
     missing_packages = sorted({pkg for binary, pkg in required.items() if not shutil.which(binary)})
@@ -71,12 +70,12 @@ def _ensure_linux_system_packages() -> None:
 
 
 def _ensure_claude_cli(is_windows: bool) -> None:
-    """Best-effort, non-fatal auto-install for the Claude terminal bridge's one
+    """Best-effort, non-fatal auto-install for the Claude chat service's one
     non-apt, non-pip dependency: the `claude` CLI, an npm global package. On
     Linux, npm itself comes from _ensure_linux_system_packages() above; on
     Windows there's no apt equivalent, so Node/npm is fetched via winget here
     (same tool clUpdater.py already uses for app installs/updates) if missing.
-    Either way, a missing/failed install just leaves the bridge module parked
+    Either way, a missing/failed install just leaves the Claude chat unable to start
     with a clear error, same as any other optional feature -- never halts boot."""
     if shutil.which("claude"):
         return
@@ -119,27 +118,27 @@ def _ensure_claude_cli(is_windows: bool) -> None:
         subprocess.run(["npm", "install", "-g", "@anthropic-ai/claude-code"], check=True, shell=is_windows)
         print("[BOOT] Claude CLI installed.")
     except (subprocess.CalledProcessError, FileNotFoundError) as e:
-        print(f"[BOOT] Could not auto-install the Claude CLI ({e}). The bridge module will stay "
-              f"parked until you run: npm install -g @anthropic-ai/claude-code")
+        print(f"[BOOT] Could not auto-install the Claude CLI ({e}). The Claude chat will stay "
+              f"unavailable until you run: npm install -g @anthropic-ai/claude-code")
 
 
 def _ensure_desktop_shell(is_windows: bool) -> None:
     """Best-effort, non-fatal: installs the desktop shell's one dependency (Electron, pinned in shell/package.json) with npm. Without it
-    clJarvis.py runs the Qt dashboard instead (see clShellSupport.choose_ui), so a machine without Node still has a UI."""
+    clJarvis.py leaves the window off (see clShellSupport.choose_ui) and the dashboard stays reachable in a browser at http://127.0.0.1:8765/."""
     try:
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src", "utils"))
         from clShellSupport import SHELL_DIR, shell_available
         if shell_available():
             return
         if not shutil.which("npm"):
-            print("[BOOT] npm not found: the desktop shell is not installed, so the Qt dashboard will run. "
+            print("[BOOT] npm not found: the desktop shell is not installed; the dashboard stays reachable in a browser. "
                   "Install Node.js, then run: npm install --prefix shell")
             return
         print("[BOOT] Installing the desktop shell (npm install in shell/, downloads Electron once)...")
         subprocess.run(["npm", "install", "--no-audit", "--no-fund"], cwd=SHELL_DIR, check=True, shell=is_windows)
-        print("[BOOT] Desktop shell installed." if shell_available() else "[BOOT] npm finished but Electron is missing: the Qt dashboard will run.")
+        print("[BOOT] Desktop shell installed." if shell_available() else "[BOOT] npm finished but Electron is missing: use the dashboard in a browser.")
     except Exception as e:
-        print(f"[BOOT] Could not install the desktop shell ({e}). The Qt dashboard will run instead; retry with: npm install --prefix shell")
+        print(f"[BOOT] Could not install the desktop shell ({e}). The dashboard stays reachable in a browser; retry with: npm install --prefix shell")
 
 
 HIDDEN_ENV = "JARVIS_HIDDEN"
@@ -426,10 +425,10 @@ def main():
     # FORCE CLEANUP: Always kill any lingering processes to ensure a clean boot
     print("[BOOT] Sweeping system for any lingering ecosystem processes...")
     ecosystem_scripts = [
-        "clJarvis.py", "clUI.py", "clKeybinds.py", "clUtilities.py",
+        "clJarvis.py", "clKeybinds.py", "clUtilities.py",
         "clUpdater.py", "clTrayIcon.py", "clWhisper.py", "clDaemon.py",
         "clSpotify.py", "clTTS.py", "clControl.py", "clMic.py", "clTerminal.py",
-        "clClaudeBridge.py", "clWebUI.py", "clShell.py", "clConsole.py", "clClaudeChat.py"
+        "clWebUI.py", "clShell.py", "clConsole.py", "clClaudeChat.py"
     ]
     for script in ecosystem_scripts:
         if is_windows:

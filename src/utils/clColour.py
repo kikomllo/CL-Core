@@ -1,4 +1,4 @@
-"""How a colour is applied to a bulb, shared by the Qt colour picker (web/js/swatch-model.js has the same rule for the web picker).
+"""How a colour is applied to a bulb, mirrored by web/js/swatch-model.js for the web picker.
 
 One rule: a colour carries its own brightness. A Tapo bulb is told a hue, a saturation and, separately, a brightness, so how dark a mix such as
 (0, 100, 0) is cannot be part of its hue: it is sent as the brightness, as the light a screen would give (the brightest channel as a fraction of

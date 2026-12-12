@@ -4,6 +4,7 @@ import { setSkin } from "./skin.js";
 import { getGlobal, startZoomInput } from "./zoom.js";
 import { openWindow, iconsReady } from "./ui.js";
 import { bridge } from "./bridge.js";
+import { startActivity } from "./activity.js";
 import { mediaWindow } from "./media.js";
 import { lightsWindow } from "./lights.js";
 import { todoWindow } from "./todo.js";
@@ -13,8 +14,8 @@ import { settingsWindow } from "./settings.js";
 import { logsWindow } from "./logs.js";
 import { updatesWindow } from "./updates.js";
 import { claudeWindow } from "./claude.js";
-import { startBoot } from "./boot.js";
 import { spotifyWindow } from "./spotify-browser.js";
+import { startBoot } from "./boot.js";
 
 const DEFS = [mediaWindow, lightsWindow, remindersWindow, todoWindow, notesWindow, settingsWindow, updatesWindow, claudeWindow, logsWindow, spotifyWindow];
 
@@ -29,7 +30,7 @@ function setUnit() {
 setUnit(); addEventListener("resize", setUnit);
 // the global zoom: the content scales, the window (its frame) stays as it is, like the dashboard's windows (it only grows if its content no longer fits)
 addEventListener("jarvis-zoom", setUnit);
-startZoomInput();
+startZoomInput(); startActivity(bridge);
 const boot = startBoot({ readout: false });      // while the system starts the window stays clear (the dashboard shows the readout), then comes in
 
 fetch("/api/config").then((r) => r.json()).catch(() => ({})).then((s) => setSkin(s.theme));

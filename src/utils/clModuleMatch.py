@@ -1,6 +1,6 @@
 """Which supervised service(s) a spoken "restart <target>" means (used by clJarvis.py; kept here so it can be tested)."""
 
-# "the UI" is the dashboard as a whole: the web server AND the window that shows it (or the Qt dashboard).
+# "the UI" is the dashboard as a whole: the web server AND the window that shows it.
 UI_ALIASES = {"ui", "the ui", "gui", "user interface", "interface", "dashboard", "the dashboard"}
 
 

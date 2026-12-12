@@ -106,48 +106,6 @@ class TestSelection:
         assert clSkin._load_skin() == "jarvis"
 
 
-def run_in_skin(skin, code):
-    """Runs `code` in a fresh interpreter (the skin is chosen at import time) and returns its stdout."""
-    env = dict(os.environ, JARVIS_THEME=skin, QT_QPA_PLATFORM="offscreen")
-    res = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, %r)\n%s" % (SRC, code)],
-                         capture_output=True, text=True, env=env, timeout=60)
-    assert res.returncode == 0, res.stderr[-800:]
-    return res.stdout.strip()
-
-
-class TestQtIntegration:
-    def test_jarvis_keeps_the_stock_qcolor_and_theme(self):
-        out = run_in_skin("jarvis", "from clSkinQt import QColor\nfrom PyQt6.QtGui import QColor as Q\nfrom clTheme import Theme\n"
-                                    "print(QColor is Q, Theme.C_PRIMARY)")
-        assert out == "True #ffaa00"
-
-    def test_ultron_recolours_theme_constants_and_painted_colours(self):
-        out = run_in_skin("ultron", "from clSkinQt import QColor\nfrom clTheme import Theme\n"
-                                    "c = QColor(255, 170, 0, 140); d = QColor('#ff8c00'); e = QColor(200, 200, 200)\n"
-                                    "print(c.alpha(), c.red() > 200 and c.green() < 90, d.name(), e.name(), Theme.C_PRIMARY, Theme.C_BG_PANEL)")
-        alpha, red, name, grey, primary, panel = out.split(" ", 5)
-        assert alpha == "252" and red == "True" and name != "#ff8c00" and grey == "#c8c8c8"
-        assert primary != "#ffaa00" and primary.startswith("#ff") and "20, 10, 0" not in panel
-
-    def test_ultron_recolours_every_widget_stylesheet(self):
-        out = run_in_skin("ultron",
-                          "from PyQt6.QtWidgets import QApplication, QLabel\napp = QApplication([])\n"
-                          "from clUIScalerInjector import inject_scaler\ninject_scaler()\n"
-                          "w = QLabel('x'); w.setStyleSheet('color: #ffaa00; background: rgba(255, 150, 0, 80);')\n"
-                          "print(w.styleSheet())")
-        assert "#ffaa00" not in out and "255, 150, 0" not in out and ", 144)" in out
-
-    def test_copies_and_global_colours_pass_through(self):
-        out = run_in_skin("ultron", "from clSkinQt import QColor\nfrom PyQt6.QtCore import Qt\n"
-                                    "a = QColor(Qt.GlobalColor.blue); b = QColor(QColor(1, 2, 3)); print(a.name(), b.name())")
-        assert out == "#0000ff #010203"
-
-    def test_painted_alpha_follows_the_same_rule(self):
-        out = run_in_skin("ultron", "from clSkinQt import QColor\n"
-                                    "print(QColor(255, 150, 0, 80).alpha(), QColor(20, 10, 0, 180).alpha(), QColor(255, 150, 0).alpha())")
-        assert out == "144 180 255"
-
-
 class TestThemedBlip:
     def _manager(self, skin):
         from unittest.mock import patch

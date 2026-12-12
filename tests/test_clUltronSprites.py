@@ -230,27 +230,6 @@ class TestBrighterAsItOpens:
         assert abs(int(a.astype(np.int64).sum()) - int(b.astype(np.int64).sum())) < 0.02 * int(a.astype(np.int64).sum())
 
 
-def run_in_skin(code):
-    env = dict(os.environ, JARVIS_THEME="ultron", QT_QPA_PLATFORM="offscreen", JARVIS_ULTRON_HEAD="sprite")
-    res = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, %r)\n%s" % (SRC, code)],
-                         capture_output=True, text=True, env=env, timeout=90)
-    assert res.returncode == 0, res.stderr[-800:]
-    return res.stdout.strip().splitlines()[-1]
-
-
-class TestInTheVisualizer:
-    VIS = ("from PyQt6.QtWidgets import QApplication\napp = QApplication([])\n"
-           "from clUIScalerInjector import inject_scaler\ninject_scaler()\nimport clUI\n"
-           "v = clUI.JarvisVisualizer()\nv.resizeUnscaled(600, 600)\nv.is_fullscreen = True\nv.current_opacity = 1.0\n")
-
-    def test_the_visualizer_uses_the_sprite_head_and_paints_in_every_state(self):
-        out = run_in_skin(self.VIS + "print(type(v.head).__name__)\n"
-                                      "for st in ('IDLE','LISTENING','RECORDING','PROCESSING','SPEAKING'):\n"
-                                      "    v.state = st; v.talk_level = 0.7; v.grab()\nprint('ok')")
-        assert out == "ok"
-        assert run_in_skin(self.VIS + "print(type(v.head).__name__)") == "SpriteHead"
-
-
 class TestTheWholeHeadPulsesWithTheVoice:
     def test_at_rest_it_only_breathes(self):
         from ui.clUltronHead import pulse_scale, BREATH
@@ -276,45 +255,3 @@ class TestTheWholeHeadPulsesWithTheVoice:
         from ui.clUltronHead import pulse_scale
         assert pulse_scale(1.0, True, 0.0) / pulse_scale(0.0, True, 0.0) > 1.15
 
-    PULSE_PROBE = r'''
-from PyQt6.QtWidgets import QApplication
-from PyQt6.QtCore import Qt
-app = QApplication([])
-from clUIScalerInjector import inject_scaler
-inject_scaler()
-from clUIScaler import UIScaler
-UIScaler.scale = lambda self, v: int(round(v))      # 1080p scale
-import clUI
-from PyQt6.QtGui import QImage
-import numpy as np
-v = clUI.JarvisVisualizer()
-v.resizeUnscaled(640, 560)
-v.is_fullscreen = True
-v.current_opacity = 1.0
-v.setStyleSheet('background: #000000;')
-v.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-
-
-def height(level, state):
-    v.state = state
-    v.talk_level = level
-    v.current_scale = 1.0
-    v.time_offset = 1.0
-    v.glitch_rows = None
-    v.flicker = 1.0
-    im = v.grab().toImage().convertToFormat(QImage.Format.Format_RGB888)
-    ptr = im.constBits()
-    ptr.setsize(im.sizeInBytes())
-    a = np.frombuffer(ptr, np.uint8).reshape(im.height(), im.bytesPerLine())[:, :im.width() * 3].reshape(im.height(), im.width(), 3)
-    m = a.max(axis=2) > 150
-    m[:40, :] = False
-    ys = np.where(m)[0]
-    return int(ys.max() - ys.min())
-
-
-print(height(0.0, 'SPEAKING'), height(1.0, 'SPEAKING'), height(0.0, 'IDLE'))
-'''
-
-    def test_in_the_dashboard_the_head_is_drawn_bigger_when_the_voice_is_louder(self):
-        quiet, loud, idle = (int(x) for x in run_in_skin(self.PULSE_PROBE).split())
-        assert quiet < idle < loud and loud > 1.12 * quiet

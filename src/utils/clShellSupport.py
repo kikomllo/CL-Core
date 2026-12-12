@@ -48,12 +48,12 @@ def build_env(base, parent_pid, reboot=None):
 
 
 def choose_ui(native, available):
-    """Which UI the supervisor starts. `native` is modules.json's "native" block. The desktop shell replaces the Qt dashboard; when it is
-    switched on but not installed (no Node on this machine, or npm install failed) the Qt dashboard runs instead, so the machine is
-    never left without a UI. Returns (native, note): a changed copy and a line to print, or None."""
+    """What the supervisor starts for the dashboard. `native` is modules.json's "native" block. The Web UI server always serves the
+    dashboard; the Electron shell is only the window around it. When the shell is switched on but not installed (no Node on this machine,
+    or npm install failed) it is switched off for this run, and the dashboard stays reachable in a browser. Returns (native, note): a
+    changed copy and a line to print, or None."""
     native = dict(native)
     if native.get("Desktop Shell", False) and not available:
         native["Desktop Shell"] = False
-        native["UI"] = True
-        return native, "Desktop shell is not installed (run `npm install` in shell/, needs Node): starting the Qt dashboard instead."
+        return native, "Desktop shell is not installed (run `npm install` in shell/, needs Node): open the dashboard in a browser at http://127.0.0.1:8765/ instead."
     return native, None

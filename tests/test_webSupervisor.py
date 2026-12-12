@@ -24,10 +24,11 @@ def test_boot_sweeps_a_stale_server_so_the_port_is_free():
     assert '"clWebUI.py"' in _read("boot.py")
 
 
-def test_the_desktop_shell_is_supervised_and_replaces_the_qt_dashboard_by_default():
+def test_the_desktop_shell_is_supervised_by_default_and_no_qt_dashboard_is_left():
     assert re.search(r'NATIVE_SERVICES\.append\(\("Desktop Shell",\s*"src/clShell\.py"\)\)', _read("clJarvis.py"))
     native = json.loads(_read("config", "modules.json"))["native"]
-    assert native["Desktop Shell"] is True and native["UI"] is False
+    assert native["Desktop Shell"] is True and "UI" not in native
+    assert not os.path.exists(os.path.join(ROOT, "src", "clUI.py"))
 
 
 def test_boot_installs_the_shell_and_sweeps_a_stale_one():

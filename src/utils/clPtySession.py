@@ -4,7 +4,7 @@ Unlike the screen-snapshot bridges (clPlainTerminalBridge / clWinTerminalBridge:
 interpreted here: the shell's output goes out as the bytes it wrote and keystrokes go in as the bytes typed, so the page's terminal emulator
 does everything a terminal does (colours, cursor, full-screen programs, paste, scrollback) at the speed of the shell.
 
-Windows: ConPTY through pywinpty (the same backend the Claude bridge uses). Linux/macOS: the standard library's pty."""
+Windows: ConPTY through pywinpty. Linux/macOS: the standard library's pty."""
 import codecs
 import logging
 import os
@@ -47,7 +47,7 @@ def clean_env(env: Dict[str, str]) -> Dict[str, str]:
 class _WinPty:
     def __init__(self, argv, cwd, env, cols, rows):
         import winpty
-        # backend=1 is ConPTY: the default silently hangs on reads on this stack (see clWinTerminalBridge)
+        # backend=1 is ConPTY: the default silently hangs on reads on this stack
         self._p = winpty.PtyProcess.spawn(argv, cwd=cwd, env=env, dimensions=(rows, cols), backend=1)
 
     def wait_readable(self, timeout: float) -> bool:
