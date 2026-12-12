@@ -126,7 +126,8 @@ def main():
             else:
                 c.publish("jarvis/sys/speak", json.dumps({
                     "text": "Alarm ringing, sir!",
-                    "skip_ducking": True
+                    "skip_ducking": True,
+                    "ignore_silent": True
                 }))
                 
             time.sleep(0.2)
@@ -159,7 +160,7 @@ def main():
             try:
                 c2 = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
                 c2.connect("localhost")
-                c2.publish("jarvis/sys/speak", json.dumps({"text": "Alarm dismissed. Shutting down.", "skip_ducking": True}))
+                c2.publish("jarvis/sys/speak", json.dumps({"text": "Alarm dismissed. Shutting down.", "skip_ducking": True, "ignore_silent": True}))
                 time.sleep(2.0)
                 c2.publish("jarvis/sys/manager", json.dumps({"action": "shutdown"}))
                 c2.disconnect()

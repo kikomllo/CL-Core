@@ -1,6 +1,6 @@
 // The calendar drawer on the right edge, "U3" design (Calendar Drawer Designs artifact) with the Qt drawer's behaviour:
 // month / week / day / year views, the selected day's sheet with its events and the next busy days, and the new/edit/delete
-// dialog. Data: jarvis/sys/calendar/status {events:[...]} (asked for with calendar.read); a new or edited event is published to
+// dialog. Data: jarvis/sys/calendar/status {events:[...]} (asked for with calendar.list; calendar.read is the voice request and also speaks the next events); a new or edited event is published to
 // jarvis/sys/calendar/create and a delete is calendar.delete, exactly what the Qt dialog sends. Below the agenda sits the Qt
 // drawer's carousel (a round icon dock over To-do / Reminders / Media / Lights, each the same widget as its window, built the first
 // time it is picked) and the now-playing pill.
@@ -224,11 +224,11 @@ export function startCalendar() {
     el.drawer.classList.toggle("open", st.open); el.tab.classList.toggle("open", st.open);
     el.drawer.inert = !st.open;
     el.tab.setAttribute("aria-label", st.open ? "Close calendar" : "Open calendar");
-    if (st.open) { bridge.act("calendar.read"); render(); }
+    if (st.open) { bridge.act("calendar.list"); render(); }
   }
 
   bridge.on("jarvis/sys/calendar/status", (p) => { if (p && Array.isArray(p.events)) { st.events = p.events; render(); } });
-  bridge.act("calendar.read");
+  bridge.act("calendar.list");
   showPage("todo");
   render();
   return { toggle };

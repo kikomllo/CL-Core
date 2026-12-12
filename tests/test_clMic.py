@@ -359,6 +359,13 @@ class TestRecordCommandEndpointing:
         assert sensor.vad.resets == 1
         assert trace["t_dispatch"] >= trace["t_speech_end"]
 
+    def test_sending_a_command_marks_it_so_a_late_second_wake_hit_is_ignored(self, sensor):
+        # Live 2026-12-04: "turn off the heater" ran, then the tail fired the wake word again and "Awaiting instructions" played.
+        assert sensor._just_dispatched() is False
+        sensor.vad = FakeVad([0.9] * 4)
+        sensor._record_command(115, 110, bypass_wakeword=True, is_already_speaking=True)
+        assert sensor._just_dispatched() is True
+
     def test_a_pause_inside_a_command_does_not_cut_it(self, sensor):
         sensor.vad = FakeVad([0.9] * 4 + [0.0] * 5 + [0.9] * 4)
         sensor._record_command(115, 110, bypass_wakeword=True, is_already_speaking=True)
@@ -529,6 +536,13 @@ class TestBargeIn:
         sensor.active_window_end = time.time() + 5
         self.send(sensor, "jarvis/sys/mic_control", '{"action": "close_window"}')
         assert sensor.pending_active_window is False and sensor.active_window_end == 0.0
+
+    def test_cancel_drops_every_pending_listening_window(self, sensor):
+        # The daemon publishes mic_control cancel when a dialogue context expires.
+        sensor.pending_active_window, sensor.awaiting_reply = True, True
+        sensor.active_window_end = time.time() + 5
+        self.send(sensor, "jarvis/sys/mic_control", '{"action": "cancel"}')
+        assert (sensor.pending_active_window, sensor.awaiting_reply, sensor.active_window_end) == (False, False, 0.0)
 
     def test_a_single_strong_chunk_is_enough_because_the_wake_word_peaks_briefly(self, sensor):
         sensor.oww_model = FakeOww([0.0, 0.7])

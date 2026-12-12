@@ -657,7 +657,7 @@ class TTSManager:
     # Entry point
     # ------------------------------------------------------------------
     async def generate_and_play(self, client, text, voice="en-GB-RyanNeural", ignore_silent=False, abort_count=0) -> None:
-        if self.silent_mode and not ignore_silent and not ("alarm" in text.lower()):
+        if self.silent_mode and not ignore_silent:
             logging.info("[TTS] Silent mode active. Skipping TTS playback.")
             return
 

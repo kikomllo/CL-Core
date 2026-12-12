@@ -305,24 +305,14 @@ class TestTodoCreateSilentFlag:
         ]
 
     @pytest.mark.asyncio
-    async def test_silent_true_skips_the_spoken_confirmation(self, utilities, isolated_todos_dir):
-        await utilities.handle_todo_create({"task": "Buy milk", "silent": True})
+    @pytest.mark.parametrize("payload", [{"task": "Buy milk"}, {"task": "Buy milk", "silent": False}, {"task": "Buy milk", "silent": True}])
+    async def test_the_service_never_speaks_a_confirmation_itself(self, utilities, isolated_todos_dir, payload):
+        """The daemon answers a voice-added task in JARVIS's own words (and stays quiet for the UI's `silent` ones); speaking here too
+        gave two confirmations ("Added to your to-do list." plus the daemon's reply)."""
+        await utilities.handle_todo_create(payload)
 
         assert self._speak_calls(utilities) == []
-
-    @pytest.mark.asyncio
-    async def test_silent_false_still_speaks_the_confirmation(self, utilities, isolated_todos_dir):
-        await utilities.handle_todo_create({"task": "Buy milk", "silent": False})
-
-        assert len(self._speak_calls(utilities)) == 1
-
-    @pytest.mark.asyncio
-    async def test_omitting_silent_defaults_to_speaking(self, utilities, isolated_todos_dir):
-        """Voice-originated creates never pass silent at all -- must keep
-        speaking by default, not just when explicitly told to."""
-        await utilities.handle_todo_create({"task": "Buy milk"})
-
-        assert len(self._speak_calls(utilities)) == 1
+        assert len(list(isolated_todos_dir.iterdir())) == 1
 
 
 class TestTodoCompleteCanMarkIncomplete:
@@ -523,6 +513,64 @@ class TestCalendarHandlersAcceptGoogleShapedEvents:
 
         saved = json.loads(next(events_dir.glob("*.json")).read_text())
         assert saved["source"] == "local"
+
+
+class TestCalendarAgenda:
+    """"What's on my calendar" speaks the next three events with their day; the drawer's own refresh (`list`) stays silent."""
+
+    @pytest.fixture
+    def events_dir(self, tmp_path, mocker):
+        d = tmp_path / "events"
+        d.mkdir()
+        mocker.patch("clUtilities.EVENTS_DIR", str(d))
+        return d
+
+    def _event(self, events_dir, id, summary, start):
+        (events_dir / f"{id}.json").write_text(json.dumps({"id": id, "summary": summary, "start": start}))
+
+    def _spoken(self, utilities):
+        calls = [c for c in utilities.mqtt_client.publish.call_args_list if c.args[0] == "jarvis/sys/speak"]
+        return [json.loads(c.args[1])["text"] for c in calls]
+
+    @pytest.mark.asyncio
+    async def test_it_names_the_next_three_with_today_tomorrow_and_a_dated_day(self, utilities, events_dir):
+        now = datetime.now().replace(microsecond=0)
+        later_today = now.replace(hour=23, minute=59) if now.hour < 23 else now + timedelta(seconds=30)
+        tomorrow = (now + timedelta(days=1)).replace(hour=9, minute=0, second=0)
+        far = (now + timedelta(days=10)).replace(hour=14, minute=30, second=0)
+        self._event(events_dir, "a", "Gym", {"dateTime": later_today.isoformat()})
+        self._event(events_dir, "b", "Dentist", {"dateTime": tomorrow.isoformat()})
+        self._event(events_dir, "c", "Flight", {"dateTime": far.isoformat()})
+        self._event(events_dir, "d", "Fourth", {"dateTime": (far + timedelta(days=5)).isoformat()})
+        self._event(events_dir, "e", "Past", {"dateTime": (now - timedelta(days=2)).isoformat()})
+
+        await utilities.handle_calendar_agenda()
+
+        (text,) = self._spoken(utilities)
+        assert text.startswith("Your next 3 events are 'Gym' today at")
+        assert "'Dentist' tomorrow at 09:00 AM" in text
+        assert f"'Flight' {far.strftime('%A')}, {far.strftime('%B')} {far.day} at 02:30 PM" in text
+        assert "Fourth" not in text and "Past" not in text
+
+    @pytest.mark.asyncio
+    async def test_a_single_event_and_an_empty_calendar(self, utilities, events_dir):
+        await utilities.handle_calendar_agenda()
+        assert self._spoken(utilities) == ["You have nothing coming up on your calendar, sir."]
+
+        utilities.mqtt_client.publish.reset_mock()
+        self._event(events_dir, "x", "Holiday", {"date": (datetime.now() + timedelta(days=1)).date().isoformat()})
+        await utilities.handle_calendar_agenda()
+        assert self._spoken(utilities) == ["Your next event is 'Holiday' tomorrow."]
+
+    @pytest.mark.asyncio
+    async def test_the_service_speaks_for_read_but_not_for_the_drawers_list(self, events_dir, mocker):
+        for action, speaks in (("read", True), ("list", False)):
+            u = JarvisUtilities()
+            u.mqtt_client = AsyncMock()
+            u.handle_calendar_agenda = AsyncMock()
+            u.handle_calendar_list = AsyncMock()
+            await u.handle_calendar_request({"action": action})
+            assert u.handle_calendar_agenda.called is speaks and u.handle_calendar_list.called
 
 
 class TestTodoDeleteGoesToTrash:

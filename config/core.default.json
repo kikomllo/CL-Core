@@ -101,7 +101,7 @@
         },
         "hardware": "cuda",
         "debug_flags": {
-            "wakeword_diagnostics": false,
+            "wakeword_debug_logging": false,
             "capture_wakeword_positive": true,
             "wakeword_debug_saving": false,
             "capture_stt_training_data": true

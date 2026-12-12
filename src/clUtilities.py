@@ -225,11 +225,7 @@ class JarvisUtilities:
                         elif topic == "jarvis/sys/calendar/create":
                             await self.handle_calendar_create(payload)
                         elif topic == "jarvis/sys/calendar/request":
-                            action = payload.get("action")
-                            if action in ["read", "list"]:
-                                await self.handle_calendar_list()
-                            elif action == "daily_briefing":
-                                await self.handle_calendar_briefing()
+                            await self.handle_calendar_request(payload)
                         elif topic == "jarvis/sys/calendar/control":
                             action = payload.get("action")
                             if action == "delete":
@@ -479,14 +475,8 @@ class JarvisUtilities:
         with open(os.path.join(TODOS_DIR, f"{todo_id}.json"), "w", encoding="utf-8") as f:
             json.dump(todo_data, f, indent=2)
 
-        # UI-typed tasks are already visible on screen the instant they're
-        # added -- a spoken confirmation on top of that only makes sense
-        # for voice-added ones, where it's the only feedback the user gets.
-        if not payload.get("silent", False):
-            await self.mqtt_client.publish("jarvis/sys/speak", json.dumps({
-                "text": f"Added to your to-do list.",
-                "skip_ducking": True
-            }))
+        # No spoken confirmation here: the daemon already answers a voice-added task in JARVIS's own words (and stays quiet
+        # for the UI's `silent` ones), so speaking too made two confirmations.
         await self.handle_todo_list()
 
     async def handle_todo_delete(self, todo_id):
@@ -704,6 +694,57 @@ class JarvisUtilities:
             "status": "success",
             "events": events
         }))
+
+    async def handle_calendar_request(self, payload):
+        """`list`: refresh the dashboard's events silently. `read`: the same, and speak the next events (the voice request).
+        `daily_briefing`: today's events, after an alarm is dismissed."""
+        action = payload.get("action")
+        if action in ("list", "read"):
+            await self.handle_calendar_list()
+            if action == "read":
+                await self.handle_calendar_agenda()
+        elif action == "daily_briefing":
+            await self.handle_calendar_briefing()
+
+    @staticmethod
+    def spoken_day(start, today):
+        """"today", "tomorrow", or "Friday, December 18" (no strftime %-d: invalid on Windows)."""
+        delta = (start.date() - today).days
+        if delta == 0:
+            return "today"
+        if delta == 1:
+            return "tomorrow"
+        return f"{start.strftime('%A')}, {start.strftime('%B')} {start.day}"
+
+    async def handle_calendar_agenda(self, limit=3):
+        """A voice "what's on my calendar": the next `limit` upcoming events with their day and time."""
+        now = datetime.now()
+        upcoming = []
+        for file in os.listdir(EVENTS_DIR):
+            if file.endswith('.json'):
+                try:
+                    with open(os.path.join(EVENTS_DIR, file), 'r', encoding='utf-8') as f:
+                        ev = json.load(f)
+                    if calendar_events.is_upcoming(ev, now):
+                        upcoming.append(ev)
+                except Exception as e:
+                    logging.error(f"Failed to read event {file}: {e}")
+        upcoming.sort(key=calendar_events.sort_key)
+        upcoming = upcoming[:limit]
+
+        if not upcoming:
+            msg = "You have nothing coming up on your calendar, sir."
+        else:
+            parts = []
+            for ev in upcoming:
+                start = calendar_events.event_start(ev)
+                when = self.spoken_day(start, now.date())
+                if not calendar_events.is_all_day(ev):
+                    when += f" at {calendar_events.time_label(ev)}"
+                parts.append(f"'{ev.get('summary', 'an event')}' {when}")
+            lead = "Your next event is" if len(parts) == 1 else f"Your next {len(parts)} events are"
+            msg = f"{lead} {'; '.join(parts)}."
+        await self.mqtt_client.publish("jarvis/sys/speak", json.dumps({"text": msg, "skip_ducking": True}))
 
     async def handle_calendar_briefing(self):
         today_events = []

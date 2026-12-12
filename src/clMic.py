@@ -174,6 +174,9 @@ class VoiceSensor:
 
     BARGE_QUIET_SECONDS = 2.0
 
+    def _just_dispatched(self) -> bool:
+        return time.time() - self._last_dispatch < self.BARGE_QUIET_SECONDS
+
     def _barge_in_step(self) -> bool:
         """One 80ms listening step while JARVIS speaks. True when the user said the wake word over it:
         speech is stopped and the next recording starts from the cleaned audio around the trigger."""
@@ -189,7 +192,7 @@ class VoiceSensor:
         self._barge_hits = self._barge_hits + 1 if score > self.barge_cfg["wake_threshold"] else 0
         if self._barge_hits < self.barge_cfg["hits"]:
             return False
-        if time.time() - self._last_dispatch < self.BARGE_QUIET_SECONDS:
+        if self._just_dispatched():
             # The model fires late, on the tail of the command just sent ("Hey Jarvis, play music" -> a second
             # hit a second later): not an interruption, and acting on it cut the reply off for a bare "How can I help?".
             self._barge_hits = 0
@@ -398,10 +401,13 @@ class VoiceSensor:
         elif msg.topic == "jarvis/sys/mic_open" or action == "open_window":
             self.pending_active_window = True
 
-        elif action == "close_window":
-            # The rest of a cut-off command already arrived, so the window held open for it is not needed.
+        elif action in ("close_window", "cancel"):
+            # close_window: the rest of a cut-off command already arrived, so the window held open for it is not needed.
+            # cancel: a dialogue context ended (or the daemon is about to speak), so nothing is being waited for any more.
             self.pending_active_window = False
             self.active_window_end = 0.0
+            if action == "cancel":
+                self.awaiting_reply = False
 
         elif action == "ptt_start":
             if self.tts_busy:
@@ -653,7 +659,7 @@ class VoiceSensor:
         final_audio = np.concatenate(frames).astype(np.float32) / 32768.0
         audio_b64 = base64.b64encode(final_audio.tobytes()).decode('utf-8')
         
-        t_dispatch = time.time()
+        t_dispatch = self._last_dispatch = time.time()
         self._publish("jarvis/sys/audio_process", {
             "audio_b64": audio_b64,
             "trace": {"t_speech_end": last_voice_t or t_dispatch, "t_dispatch": t_dispatch},
@@ -939,6 +945,10 @@ class VoiceSensor:
                         if self.debug_wakeword_logging:
                             logging.debug(f"[WAKEWORD] '{mdl}' raw score: {score:.5f}")
                         if score > 0.5:
+                            if self._just_dispatched():          # a late second hit on the command just sent: not a new "Jarvis"
+                                self.oww_model.reset()
+                                self._wakeword_debug_frames = []
+                                break
                             wakeword_triggered = True
                             if self.capture_wakeword_positive and self._wakeword_debug_frames:
                                 self._save_wakeword_positive_clip()

@@ -77,6 +77,43 @@ def published(client, topic):
             for c in client.publish.call_args_list if c.args[0] == topic]
 
 
+class TestSilentMode:
+    """Silent mode mutes everything unless the sender sets ignore_silent: no text exemptions."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("text", ["Alarm set for 7:00 AM.", "Alarm cancelled.", "Any alarm at all"])
+    async def test_alarm_wording_does_not_bypass_silent_mode(self, manager, fake_mixer, text):
+        manager.silent_mode = True
+        client = AsyncMock()
+        engine = FakeEngine(chunks=2)
+        with patch.object(manager, '_engine_order', return_value=[engine]):
+            await manager.generate_and_play(client, text, abort_count=0)
+        assert engine.calls == 0
+
+    @pytest.mark.asyncio
+    async def test_ignore_silent_still_speaks(self, manager, fake_mixer):
+        manager.silent_mode = True
+        client = AsyncMock()
+        engine = FakeEngine(chunks=2)
+        with patch.object(manager, '_engine_order', return_value=[engine]):
+            await manager.generate_and_play(client, "Alarm ringing, sir!", ignore_silent=True, abort_count=0)
+        assert engine.calls == 1
+
+    @pytest.mark.parametrize("path, phrase", [
+        ("src/utils/clAlarmTrigger.py", '"Alarm ringing, sir!"'),
+        ("src/utils/clAlarmTrigger.py", '"Alarm dismissed. Shutting down."'),
+        ("src/utils/clReminderTrigger.py", '"Playing reminder."'),
+        ("src/clDaemon.py", '"Yes, sir? Say disable alarm."'),
+        ("src/clDaemon.py", '"Say disable alarm to turn it off."'),
+    ])
+    def test_time_triggered_alerts_ask_to_be_heard(self, path, phrase):
+        root = os.path.join(os.path.dirname(__file__), '..')
+        with open(os.path.join(root, path), encoding="utf-8") as f:
+            src = f.read()
+        window = src[src.index(phrase): src.index(phrase) + 200]
+        assert '"ignore_silent": True' in window
+
+
 class TestStreamingSpeech:
     @pytest.mark.asyncio
     async def test_speaks_chunks_signals_state_and_caches_short_phrases(self, manager, fake_mixer, tmp_path):

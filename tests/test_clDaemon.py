@@ -30,6 +30,7 @@ def daemon(mocker):
     # persist to the real config/core.json via this call -- stub it out so exercising
     # those paths in a test can't leave the real config mutated on disk.
     d.loader.update_json_atomic = MagicMock()
+    d.silent_mode = False          # a machine's saved silent mode must not decide whether a test hears a reply
     return d
 
 class TestDaemonCoreLogic:
@@ -44,6 +45,8 @@ class TestDaemonCoreLogic:
         ("play the next song", "next", None, None),
         ("go back a song", "previous", None, None),
         ("rewind the song", "rewind", None, None),
+        ("switch music to this device", "transfer_here", None, None),
+        ("move the music to this computer", "transfer_here", None, None),
 
         # --- 2. SMART LIGHTING ---
         ("turn the lights on", "on", None, None),
@@ -471,6 +474,12 @@ class TestDynamicFollowups:
     weighted-candidate pool (generic + state-driven suggestions), a
     fire-probability roll, and per-candidate cooldowns."""
 
+    @pytest.fixture(autouse=True)
+    def _followups_on(self, daemon):
+        """The daemon reads `enable_followup` from this machine's core.json (a user can switch follow-ups off); these tests are about the roll, not that setting."""
+        daemon.followups_enabled = True
+        daemon.silent_mode = False
+
     @staticmethod
     def _capture_choices_pool(mocker):
         """Wraps random.choices to record the candidate pool it's called
@@ -680,6 +689,7 @@ class TestClaudeBridge:
         live testing: a comma-punctuated wake word plus Whisper hearing
         'Claude' as 'Cloud'. Both must be corrected and the question must
         still reach the Claude bridge with a non-spurious confirmation."""
+        daemon._set_chat_online(True)
         mock_mqtt.messages = message_stream([
             ("jarvis/sensor/voice", json.dumps({"text": "Hey, Jarvis. Ask Cloud if this is working."})),
         ])
@@ -695,6 +705,23 @@ class TestClaudeBridge:
 
         speak_calls = [c for c in publish_calls if c[0][0] == "jarvis/sys/speak"]
         assert any(json.loads(c[0][1])["text"] == "Sending that to Claude." for c in speak_calls)
+
+    @pytest.mark.asyncio
+    async def test_with_the_chat_down_the_question_waits_and_the_supervisor_is_asked_to_start_it(self, daemon, mock_mqtt, message_stream, mocker):
+        mocker.patch("clDaemon.CHAT_BOOT_WAIT_S", 0.2)
+        mock_mqtt.messages = message_stream([
+            ("jarvis/sensor/voice", json.dumps({"text": "Hey, Jarvis. Ask Claude if this is working."})),
+        ])
+
+        await daemon.run()
+        await asyncio.sleep(0.4)
+
+        publish_calls = mock_mqtt.publish.call_args_list
+        assert [c for c in publish_calls if c[0][0] == "jarvis/claude/question"] == []
+        manager = [json.loads(c[0][1]) for c in publish_calls if c[0][0] == "jarvis/sys/manager"]
+        assert manager == [{"action": "restart_module", "target": "claude chat"}]
+        spoken = [json.loads(c[0][1])["text"] for c in publish_calls if c[0][0] == "jarvis/sys/speak"]
+        assert "Claude chat is offline." in spoken
 
 
 class TestCutOffCommands:
@@ -1092,3 +1119,100 @@ class TestWakeWordMishearings:
 
         slm.assert_not_called()
         assert [(c.get("action"), t) for c, t in intents] == [(action, "spotify.control")]
+
+
+class TestContextActionsResolve:
+    """The answers a dialogue context collects (to-do text, event name/time, which alarm to delete, an alarm dismissed by voice)
+    must come back as action ids that exist in actions.json: an unknown id is logged and skipped, so the answer was lost."""
+
+    @pytest.fixture
+    def router(self):
+        from utils.clActionRouter import ActionRouter
+        return ActionRouter()
+
+    async def route(self, daemon, context, text):
+        daemon.active_context = {"expires_at": time.time() + 30, **context}
+        queue, _ = await daemon.route_voice_command(text)
+        return queue
+
+    @pytest.mark.asyncio
+    async def test_todo_text(self, daemon, router):
+        (cmd, aid), = await self.route(daemon, {"type": "todo_add_target"}, "buy milk")
+        topic, payload = router.prepare(aid, **cmd)
+        assert topic == "jarvis/sys/todo/create" and payload["task"] == "buy milk"
+
+    @pytest.mark.asyncio
+    async def test_calendar_event_then_time(self, daemon, router):
+        (cmd, aid), = await self.route(daemon, {"type": "calendar_add_target"}, "dentist")
+        topic, payload = router.prepare(aid, **cmd)
+        assert topic == "jarvis/sys/calendar/create" and payload["event"] == "dentist"
+        (cmd, aid), = await self.route(daemon, {"type": "calendar_time_target", "event": "dentist"}, "tomorrow at 9 am")
+        topic, payload = router.prepare(aid, **cmd)
+        assert topic == "jarvis/sys/calendar/create" and payload == {"event": "dentist", "time_str": "tomorrow at 9 am"}
+
+    @pytest.mark.asyncio
+    async def test_calendar_fast_path_keeps_event_and_time(self, router):
+        topic, payload = router.prepare("calendar.create", event="lunch", time_str="noon")
+        assert payload == {"event": "lunch", "time_str": "noon"}
+
+    @pytest.mark.asyncio
+    async def test_delete_all_alarms(self, daemon, router):
+        (cmd, aid), = await self.route(daemon, {"type": "alarm_delete", "alarms": [{"id": "1"}]}, "all")
+        topic, payload = router.prepare(aid, **cmd)
+        assert topic == "jarvis/sys/alarm/control" and payload == {"action": "delete", "id": "all"}
+
+    @pytest.mark.asyncio
+    async def test_dismissing_a_ringing_alarm(self, daemon, router):
+        queue = await self.route(daemon, {"type": "alarm_ringing", "alarm_id": "42"}, "turn off alarm")
+        (cmd, aid) = queue[0]
+        topic, payload = router.prepare(aid, **cmd)
+        assert topic == "jarvis/sys/alarm/deactivate" and payload == {"action": "deactivate", "id": "42"}
+
+
+class TestAskClaudeWhileTheChatIsDown:
+    """"Ask Claude ..." when the chat service is offline: start it through the supervisor and pass the question on once it is online;
+    only a chat that does not come up gets "Claude chat is offline."."""
+
+    @staticmethod
+    def sent(client, topic):
+        return [json.loads(c.args[1]) for c in client.publish.call_args_list if c.args[0] == topic]
+
+    @pytest.mark.asyncio
+    async def test_the_question_is_delivered_once_the_chat_comes_up(self, daemon, mocker):
+        mocker.patch("clDaemon.CHAT_BOOT_WAIT_S", 2)
+        client = MagicMock(publish=AsyncMock())
+        task = asyncio.ensure_future(daemon._ask_claude_when_online(client, "jarvis/claude/question", {"text": "hello", "silent": True}))
+        await asyncio.sleep(0.1)
+        assert self.sent(client, "jarvis/sys/manager") == [{"action": "restart_module", "target": "claude chat"}]
+        assert self.sent(client, "jarvis/claude/question") == []                 # held back until the service says it is online
+        daemon._set_chat_online(True)
+        await task
+        assert self.sent(client, "jarvis/claude/question") == [{"text": "hello", "silent": True}]
+        assert self.sent(client, "jarvis/sys/speak") == []
+
+    @pytest.mark.asyncio
+    async def test_a_chat_that_does_not_come_up_is_reported_offline(self, daemon, mocker):
+        mocker.patch("clDaemon.CHAT_BOOT_WAIT_S", 0.2)
+        client = MagicMock(publish=AsyncMock())
+        await daemon._ask_claude_when_online(client, "jarvis/claude/question", {"text": "hello", "silent": True})
+        assert self.sent(client, "jarvis/claude/question") == []
+        assert self.sent(client, "jarvis/sys/speak") == [{"text": "Claude chat is offline."}]
+
+    @pytest.mark.asyncio
+    async def test_two_questions_in_a_row_start_the_chat_once(self, daemon, mocker):
+        mocker.patch("clDaemon.CHAT_BOOT_WAIT_S", 2)
+        client = MagicMock(publish=AsyncMock())
+        first = asyncio.ensure_future(daemon._ask_claude_when_online(client, "jarvis/claude/question", {"text": "one"}))
+        await asyncio.sleep(0.05)
+        second = asyncio.ensure_future(daemon._ask_claude_when_online(client, "jarvis/claude/question", {"text": "two"}))
+        await asyncio.sleep(0.05)
+        daemon._set_chat_online(True)
+        await asyncio.gather(first, second)
+        assert len(self.sent(client, "jarvis/sys/manager")) == 1
+        assert [p["text"] for p in self.sent(client, "jarvis/claude/question")] == ["one", "two"]
+
+    def test_the_online_topic_updates_the_state(self, daemon):
+        daemon._set_chat_online(True)
+        assert daemon.chat_online is True and daemon.chat_online_event.is_set()
+        daemon._set_chat_online(False)
+        assert daemon.chat_online is False and not daemon.chat_online_event.is_set()

@@ -138,7 +138,7 @@ class TestTheConversation:
     async def test_free_text_being_collected_is_not_taken_for_the_command(self, daemon):
         daemon.active_context = {"type": "todo_add_target", "expires_at": time.time() + 30}
         queue, _ = await daemon.route_voice_command("shut down the computer")
-        assert ids(queue) == ["utilities.todo_create"] and queue[0][0]["task"] == "shut down the computer"
+        assert ids(queue) == ["todo.create"] and queue[0][0]["task"] == "shut down the computer"
         assert daemon.active_context["type"] != "poweroff_confirm"
 
     @pytest.mark.asyncio

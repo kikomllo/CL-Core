@@ -168,7 +168,7 @@ def main():
                 c.loop_start()
                 
                 # Route the playback through the centralized TTS queue to serialize audio access
-                c.publish("jarvis/sys/speak", json.dumps({"text": "Playing reminder.", "skip_ducking": True}))
+                c.publish("jarvis/sys/speak", json.dumps({"text": "Playing reminder.", "skip_ducking": True, "ignore_silent": True}))
                 c.publish("jarvis/sys/play_audio", json.dumps({"path": audio_path}))
                 
                 start_time = time.time()
@@ -198,7 +198,7 @@ def main():
                 c.subscribe("jarvis/sys/tts_done")
                 c.loop_start()
                 
-                c.publish("jarvis/sys/speak", json.dumps({"text": f"Sir, reminder: {text}", "skip_ducking": True}))
+                c.publish("jarvis/sys/speak", json.dumps({"text": f"Sir, reminder: {text}", "skip_ducking": True, "ignore_silent": True}))
                 
                 start_time = time.time()
                 while not tts_finished and time.time() - start_time < 5.0:

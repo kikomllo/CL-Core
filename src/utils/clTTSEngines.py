@@ -3,8 +3,8 @@
 The engine yields float32 mono chunks while it synthesizes, so playback can start on the first chunk instead of
 waiting for a whole reply. `stream()` is blocking (run it in a thread) and stops early when `stop` is set.
 
-Kokoro (settings.tts_engine "kokoro") is the owner's main voice: livelier and cleaner than Piper, ~400MB while
-loaded and about 0.45x real time on a desktop CPU, so it is generated sentence by sentence. Piper (the default
+Kokoro (settings.tts_engine "kokoro") is the owner's main voice: livelier and cleaner than Piper, ~300MB peak
+while speaking and about 0.45x real time on a desktop CPU, so it is generated sentence by sentence. Piper (the default
 engine, and Kokoro's fallback) is ~300MB while speaking, ~190MB once unloaded. Both are ONNX only, no PyTorch. A heavier
 cloned-voice model (Kyutai's Pocket TTS, which sounded closer to the original Ryan voice) was tried and dropped: ~1GB of
 RAM that Python cannot hand back is too much for this ecosystem. The film-JARVIS Piper voice, Supertonic, Kitten and

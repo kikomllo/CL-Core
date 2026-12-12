@@ -72,11 +72,11 @@ class TestActionRouterTypeValidation:
         router = ActionRouter()
         topic, payload = router.prepare(
             "debug.set_flag",
-            flag="wakeword_diagnostics",
+            flag="wakeword_debug_logging",
             enabled=True,
         )
         assert topic == "jarvis/sys/debug_control"
-        assert payload["flag"] == "wakeword_diagnostics"
+        assert payload["flag"] == "wakeword_debug_logging"
         assert payload["enabled"] is True
 
     def test_speak_claude_session_flag_survives_prepare(self):

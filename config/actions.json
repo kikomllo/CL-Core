@@ -256,6 +256,10 @@
       "topic": "jarvis/sys/calendar/request",
       "payload": {"action": "read"}
     },
+    "list": {
+      "topic": "jarvis/sys/calendar/request",
+      "payload": {"action": "list"}
+    },
     "create": {
       "topic": "jarvis/sys/calendar/create",
       "schema": {
@@ -263,7 +267,10 @@
         "time": {"type": "string"},
         "am_pm": {"type": "string"},
         "day": {"type": "string"},
-        "date": {"type": "string"}
+        "date": {"type": "string"},
+        "event": {"type": "string"},
+        "time_str": {"type": "string"},
+        "id": {"type": "string"}
       }
     },
     "delete": {
@@ -310,6 +317,11 @@
         "action": {"type": "string", "required": true},
         "id": {"type": "string"}
       }
+    },
+    "deactivate": {
+      "topic": "jarvis/sys/alarm/deactivate",
+      "payload": {"action": "deactivate"},
+      "schema": { "id": {"type": "string"} }
     },
     "ring": {
       "topic": "jarvis/sys/alarm/ring",

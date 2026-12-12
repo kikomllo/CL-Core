@@ -23,6 +23,7 @@ from utils.clConfirm import is_affirmative, is_shutdown_request
 
 # Powering the computer off by voice: an exact phrase, a spoken yes, then a delay in which "cancel" still stops it (see utils/clConfirm.py).
 POWEROFF_CONFIRM_S = 20          # how long the question waits for its answer (it includes the time the question takes to be spoken)
+CHAT_BOOT_WAIT_S = 20            # a voice question to Claude while the chat service is down: how long to wait for it to come back up before saying so
 POWEROFF_DELAY_S = 20            # after the yes: the computer shuts down this many seconds later unless the user says cancel / stop
 
 # --- LOGGING SETUP ---
@@ -102,6 +103,9 @@ class CentralDaemon:
         self.responses_file_path = os.path.join(self.loader.config_dir, "responses.json")
         self.last_responses_mtime = os.stat(self.responses_file_path).st_mtime if os.path.exists(self.responses_file_path) else 0
 
+        self.chat_online = False                            # jarvis/claude/chat/online (retained): the Claude chat service answers the voice questions
+        self.chat_online_event = asyncio.Event()
+        self._chat_boot_task: Optional[asyncio.Task] = None
         self.followups_enabled = core_data.get("settings", {}).get("enable_followup", True)
         self.silent_mode = core_data.get("settings", {}).get("silent_mode", False)
         self.capture_stt_training_data = core_data.get("settings", {}).get("debug_flags", {}).get("capture_stt_training_data", False)
@@ -156,6 +160,37 @@ class CentralDaemon:
         if start <= end:
             return start <= hour < end
         return hour >= start or hour < end
+
+    def _set_chat_online(self, online: bool) -> None:
+        self.chat_online = online
+        if online:
+            self.chat_online_event.set()
+        else:
+            self.chat_online_event.clear()
+
+    def _start_chat_then_ask(self, client, topic: str, payload: Dict[str, Any]) -> None:
+        """The chat service is down while a voice question for Claude arrives: ask the supervisor to start it and hold the question
+        until it says it is online. Several questions in a row share one start. Only a chat that does not come up gets the
+        "offline" answer."""
+        asyncio.create_task(self._ask_claude_when_online(client, topic, payload))
+
+    async def _ask_claude_when_online(self, client, topic: str, payload: Dict[str, Any]) -> None:
+        if self._chat_boot_task is None or self._chat_boot_task.done():
+            logging.info("[DAEMON] The Claude chat is offline; asking the supervisor to start it.")
+            await client.publish("jarvis/sys/manager", json.dumps({"action": "restart_module", "target": "claude chat"}))
+            self._chat_boot_task = asyncio.ensure_future(self._wait_for_chat())
+        if await self._chat_boot_task:
+            await client.publish(topic, json.dumps(payload))
+        else:
+            logging.warning(f"[DAEMON] The Claude chat did not come up within {CHAT_BOOT_WAIT_S}s.")
+            await client.publish("jarvis/sys/speak", json.dumps({"text": "Claude chat is offline."}))
+
+    async def _wait_for_chat(self) -> bool:
+        try:
+            await asyncio.wait_for(self.chat_online_event.wait(), CHAT_BOOT_WAIT_S)
+            return True
+        except asyncio.TimeoutError:
+            return False
 
     def _roll_followup(self, action_id: str, action: str) -> Tuple[bool, Optional[str]]:
         """Decides whether -- and what -- to proactively ask after a dispatched
@@ -480,7 +515,7 @@ class CentralDaemon:
         sanitized_payload = self.sanitize_transcription(payload_data)
         clean_text = self.nlp.normalize_text(sanitized_payload)
 
-        # 0. Claude Bridge: "ask claude ..." bypasses all normal intent
+        # 0. Claude chat: "ask claude ..." bypasses all normal intent
         # routing below and goes straight to a dedicated topic for an
         # active Claude Code session to pick up -- a raw text pass-through,
         # not a fixed action_id, since there's no action set to classify
@@ -490,7 +525,7 @@ class CentralDaemon:
         if claude_match:
             question = claude_match.group(1).strip()
             if question:
-                logging.info(f"[DAEMON] Routed to Claude bridge: '{question}'")
+                logging.info(f"[DAEMON] Routed to Claude chat: '{question}'")
                 return [
                     ({"text": question}, "claude.ask"),
                     ({"text": "Sending that to Claude.", "request_reply": False}, "system.speak"),
@@ -585,27 +620,27 @@ class CentralDaemon:
         if self.active_context["type"] == "todo_add_target":
             self.active_context["type"] = None
             if self.nlp.is_abort_command(clean_text): return [({"action": "abort"}, "system.abort")], None
-            return [({"action": "create", "task": clean_text}, "utilities.todo_create")], None
+            return [({"task": clean_text}, "todo.create")], None
 
         if self.active_context["type"] == "calendar_add_target":
             self.active_context["type"] = None
             if self.nlp.is_abort_command(clean_text): return [({"action": "abort"}, "system.abort")], None
-            return [({"action": "create", "event": clean_text}, "utilities.calendar_create")], None
+            return [({"event": clean_text}, "calendar.create")], None
 
         if self.active_context["type"] == "calendar_time_target":
             event_name = self.active_context.get("event", "unknown")
             self.active_context["type"] = None
             if self.nlp.is_abort_command(clean_text): return [({"action": "abort"}, "system.abort")], None
-            return [({"action": "create", "event": event_name, "time_str": clean_text}, "utilities.calendar_create")], None
+            return [({"event": event_name, "time_str": clean_text}, "calendar.create")], None
 
         if self.active_context["type"] == "alarm_delete":
             alarms = self.active_context.get("alarms", [])
             self.active_context = {"type": None, "expires_at": 0.0}
             if clean_text.lower() in ["all", "everything", "all alarms"]:
-                return [({"action": "delete", "id": "all"}, "utilities.alarm_control")], None
+                return [({"action": "delete", "id": "all"}, "alarm.control")], None
             elif choice_num is not None and 0 <= choice_num < len(alarms):
                 selected_id = alarms[choice_num].get("id")
-                return [({"action": "delete", "id": selected_id}, "utilities.alarm_control")], None
+                return [({"action": "delete", "id": selected_id}, "alarm.control")], None
             elif self.nlp.is_abort_command(clean_text):
                 return [({"action": "abort"}, "system.abort")], None
 
@@ -617,21 +652,21 @@ class CentralDaemon:
             alarm_id = self.active_context.get("alarm_id")
             expected = str(self.active_context.get("expected_answer", "turn off alarm")).lower().strip()
             raw_intents = self.nlp.parse(clean_text)
-            is_deactivate_intent = any(topic in ["jarvis/sys/alarm/deactivate", "utilities.alarm_deactivate"] for _, topic in raw_intents)
+            is_deactivate_intent = any(action_id == "alarm.deactivate" or (action_id == "alarm.control" and cmd.get("action") == "stop") for cmd, action_id in raw_intents)
             
             if expected in clean_text or is_deactivate_intent or any(w in clean_text for w in ["stop", "off", "awake", "dismiss", "disable", "cancel"]):
                 logging.info(f"[ALARM] Deactivation challenge passed for alarm {alarm_id}.")
                 self.active_context = {"type": None, "expires_at": 0.0}
                 return [
-                    ({"id": alarm_id, "action": "deactivate"}, "utilities.alarm_deactivate"),
+                    ({"id": alarm_id}, "alarm.deactivate"),
                     ({"text": "Alarm deactivated, sir.", "skip_ducking": True}, "system.speak")
                 ], None
             elif not clean_text or clean_text in ["you", "a", "it", "hey jarvis"]:
                 logging.info(f"[ALARM] Standalone wake word received during alarm {alarm_id}. Opening microphone...")
-                return [({"text": "Yes, sir? Say disable alarm.", "request_reply": True, "skip_ducking": True}, "system.speak")], None
+                return [({"text": "Yes, sir? Say disable alarm.", "request_reply": True, "skip_ducking": True, "ignore_silent": True}, "system.speak")], None
             else:
                 logging.warning(f"[ALARM] Deactivation challenge failed for text '{clean_text}'.")
-                return [({"text": "Say disable alarm to turn it off.", "request_reply": True, "skip_ducking": True}, "system.speak")], None
+                return [({"text": "Say disable alarm to turn it off.", "request_reply": True, "skip_ducking": True, "ignore_silent": True}, "system.speak")], None
 
         # 3b. Power off the computer: only an exact phrase, checked before any fuzzy matching (which once took "shut down the heater" for it) and never reachable
         # from the SLM; it only asks. The shutdown itself comes after a spoken yes (the context above).
@@ -762,6 +797,7 @@ class CentralDaemon:
                     await client.subscribe("jarvis/sys/mic_control")
                     await client.subscribe("jarvis/sys/alarm/ring")
                     await client.subscribe("jarvis/sys/alarm/deactivate")
+                    await client.subscribe("jarvis/claude/chat/online")
                     await client.subscribe("jarvis/sys/abort")
                     await client.subscribe("jarvis/sys/media_status")
                     await client.subscribe("jarvis/sys/light_status")
@@ -790,6 +826,12 @@ class CentralDaemon:
                                 }
                                 logging.info(f"[DAEMON] Alarm {payload.get('id')} ringing! Locking interface.")
                             except json.JSONDecodeError:
+                                pass
+
+                        elif topic == "jarvis/claude/chat/online":
+                            try:
+                                self._set_chat_online(bool(json.loads(payload_data).get("online")))
+                            except (json.JSONDecodeError, AttributeError):
                                 pass
 
                         elif topic == "jarvis/sys/alarm/deactivate":
@@ -1013,6 +1055,10 @@ class CentralDaemon:
                                             logging.error(f"[DAEMON] Failed to resolve action_id: {action_id}")
                                             continue
 
+                                        if action_id == "claude.ask" and not self.chat_online:
+                                            self._start_chat_then_ask(client, topic_out, payload_out)
+                                            continue
+
                                         captured_actions.append({"action_id": action_id, **{k: v for k, v in command.items() if k != "audio_path"}})
 
                                         action = payload_out.get("action", "")
@@ -1063,7 +1109,7 @@ class CentralDaemon:
                                                 (action_id == "system.discovery" and action in (
                                                     "intent_rename_light", "intent_remove_light", "intent_set_default_light"
                                                 ))
-                                                or action_id in ("alarm.create", "reminder.create", "calendar.create")
+                                                or action_id in ("alarm.create", "reminder.create", "calendar.create", "calendar.read", "alarm.deactivate")
                                                 or action_id.startswith("monitor.")
                                             )
 
