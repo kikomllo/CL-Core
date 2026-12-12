@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./models/**)",
+      "Read(./.venv/**)",
+      "Read(./training/.venv/**)",
+      "Read(./unsloth_compiled_cache/**)",
+      "Read(./_unsloth_sentencepiece_temp/**)",
+      "Read(./training/outputs_action/**)",
+      "Read(./training/outputs_reply/**)",
+      "Read(./training/jarvis-brain-v2/**)",
+      "Read(./training/jarvis-reply-v1/**)",
+      "Read(./node_modules/**)",
+      "Read(./shell/node_modules/**)"
+    ]
+  }
+}

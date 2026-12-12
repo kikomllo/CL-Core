@@ -3,8 +3,8 @@
 Working notes so a later session can continue without re-deriving anything. Goal set by the owner (2026-11-04): JARVIS's
 cloud voice died, so the whole project **drifts to a different personality, Ultron**: first a working Ultron-style voice on
 every device, then the dashboard look, then the persona (wake word, wording, reply model). Related docs:
-`docs/voice_latency_plan.md` (why TTS is streaming/local), `docs/context/daemon-routing.md` (TTS engines),
-`training/CLAUDE.md` (voice dataset + Piper fine-tune).
+`docs/voice_latency_plan.md` (why TTS is streaming/local), `docs/context/tts.md` (TTS engines),
+`docs/context/voice-training.md` (voice dataset + Piper fine-tune).
 
 ## Constraints that shape every decision
 
@@ -14,7 +14,7 @@ every device, then the dashboard look, then the persona (wake word, wording, rep
 3. **Streaming must survive.** The latency work (first audio ~0.1 s after the reply text, barge-in, EchoGuard) is not
    traded for effects. Effects are applied per sentence, inside the stream.
 4. **The voice model stays private.** The Ultron voice is trained on a film actor's audio (`collect_voice.py capture`).
-   `training/CLAUDE.md` already says personal use only, never published; the repo is a public portfolio. So the dataset,
+   `docs/context/voice-training.md` already says personal use only, never published; the repo is a public portfolio. So the dataset,
    `actor_voice.onnx` and anything derived stay gitignored and are distributed by hand or from private storage, never a
    public Hugging Face repo or a release asset of the public repo.
 5. **Services only talk over MQTT; branch OS code on `CURRENT_OS`.** The persona is a *skin* (config, assets, models), not a
@@ -116,7 +116,7 @@ stages (reverb length, EQ bands) before touching streaming.
 stylesheet strings), all in the orange family. Moving each to a token by hand would be slow and could shift the current look by
 accident, while `QWidget.setStyleSheet` already has one choke point (`clUIScalerInjector`). So the palette is a **skin that
 recolours the existing colours** (`src/clSkin.py`), not a second set of tokens: `jarvis` is the identity (the default look is
-unchanged by construction), `ultron` is a deterministic mapping. Details: `docs/context/ui.md` ("Skins").
+unchanged by construction), `ultron` is a deterministic mapping. Details: `docs/context/skin.md` and `docs/context/web-ui.md` ("Skins").
 
 - [x] **Skin engine**: `clSkin.py` (pure mapping, idempotent, `settings.theme` / `JARVIS_THEME`), applied to `Theme.C_*`, to every
       widget stylesheet (injector) and to painted colours (`clSkinQt.QColor` in clUI, MediaWidget, DrawerControls, ReminderWidget,

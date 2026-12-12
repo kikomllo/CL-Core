@@ -1,5 +1,7 @@
 # Claude ⇄ JARVIS bridge: implementation plan
 
+> **Historical (2026-12-12).** The terminal bridge this plan built (`clClaudeBridge.py`, its PTY/tmux backends and the Qt widget) was removed; the web Claude window and voice questions are the chat service (`docs/context/claude-chat.md`). The code is in git history. Kept for the reasoning only.
+
 Self-contained: a fresh Claude Code session (or you) on any machine can pick this up from this file alone.
 Written 2026-09-24 on the Windows desktop. Linux is the next target.
 

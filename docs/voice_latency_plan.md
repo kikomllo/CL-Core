@@ -1,7 +1,7 @@
 # Voice latency, local TTS and barge-in: plan and status
 
 Working notes so a later session can continue without re-deriving anything. Topic docs with the durable
-constraints are `docs/context/voice-pipeline.md` (mic/endpointing/barge-in) and `docs/context/daemon-routing.md`
+constraints are `docs/context/voice-pipeline.md` (mic/endpointing/barge-in) and `docs/context/tts.md` / `docs/context/daemon.md`
 (daemon, TTS engines). **Nothing here is committed yet** (working tree only) — the owner asks for commit messages
 separately, one or two sentences about *why*.
 
@@ -56,7 +56,7 @@ recording (the sentence "Right away. Is there anything else you require, sir?" i
 to ship**; `en_GB-aru-medium` stays the runtime voice. Findings worth keeping: lower `noise_scale` (0.2-0.3) steadies the pitch; averaging
 late snapshots and 80/20 blends with the base did not remove the glitches; merging short sentences did not help. Realistic next step is more
 Ryan audio (edge-tts was still 403) or a multi-speaker run that borrows phoneme coverage from another voice. Models: WSL `~/voice/out/`.
-Tooling and the working recipe: `training/CLAUDE.md` ("Local voice training"). **Audition voices with training paused** — a running
+Tooling and the working recipe: `docs/context/voice-training.md`. **Audition voices with training paused** — a running
 training job makes every playback path cut words at random.
 
 ## Done: Kokoro is the main voice (`settings.tts_engine = "kokoro"`)
@@ -66,7 +66,7 @@ speed 1.3 with "!" instead of ".", was best by pitch movement (Daniel 1.7 st = "
 best local result. ~400 MB loaded (unloads when idle), first audio 1.1-1.9 s per sentence **only on onnxruntime 1.31 (the project was on 1.26, 3.5x slower; upgraded,
 Piper/VAD/wake word re-tested)**. Piper (ARU) is the fallback and the default when `tts_engine` is unset. Tests: `tests/test_clTTS.py` (TestKokoroText/Engine/InTheManager).
 It was removed once during a clean-up and restored the same day when the owner said Kokoro had been their main voice.
-Tuned afterwards (measured): idle timeout 90 s instead of 30 (proactive replies — alarms, reminders, bridge speech — got no mic warm-up and paid load 1.6 s + first sentence ~1.1 s), a long first sentence is cut at its first comma (`KOKORO_FIRST_SPLIT` = 90 chars), one warm-up sentence at boot, and the chirp waits for the first audio so it and the reply play back to back (see `docs/context/voice-pipeline.md`). Generated speech is cached in `assets/tts_cache/` (1000 phrases); the real Ryan mp3s are archived in `assets/ryan/` and never pruned (the old 200-file cleaner counted them with the generated wavs and would eventually have deleted the oldest — the Ryan clips).
+Tuned afterwards (measured): idle timeout 90 s instead of 30 (proactive replies — alarms, reminders, bridge speech — got no mic warm-up and paid load 1.6 s + first sentence ~1.1 s), a long first sentence is cut at its first comma (`KOKORO_FIRST_SPLIT` = 90 chars), one warm-up sentence at boot, and the chirp waits for the first audio so it and the reply play back to back (see `docs/context/tts.md`, "Reply blip"). Generated speech is cached in `assets/tts_cache/` (1000 phrases); the real Ryan mp3s are archived in `assets/ryan/` and never pruned (the old 200-file cleaner counted them with the generated wavs and would eventually have deleted the oldest — the Ryan clips).
 Open: weaker CPUs will be slower
 than 0.45x real time — watch the `[LATENCY]` `tts_synth` figure. The film-JARVIS Piper voice (`jgkawell/jarvis`) needed noise 1.0/1.2 plus an EQ matched to Ryan to
 hide the films' honky/harsh "radio" sound (~6 dB too much at 1-2.5 kHz, 8 dB at 6 kHz) and was judged "still robotic"; it was built and removed (not in the code).
@@ -87,7 +87,7 @@ RAM budget is ever relaxed. All survey scripts, clips and downloads were deleted
 
 ## Other open items (small → large)
 
-- ~~Wake word stripping too strict / doubled phrase~~ — done: see `docs/context/voice-pipeline.md` ("Wake-word clean-up"); tests in `tests/test_clDaemon.py::TestWakeWordMishearings`.
+- ~~Wake word stripping too strict / doubled phrase~~ — done: see `docs/context/daemon.md` ("Transcript clean-up"); tests in `tests/test_clDaemon.py::TestWakeWordMishearings`.
 - **Colour commands never match the fast path** ("change the light color to red/white"): needs `config/intents.json` template + regenerate/retrain both SLMs (`training/CLAUDE.md`). Separate task.
 - **Adaptive endpoint** (shorter wait for short complete commands, ~0.2 s gain) — only behind a setting; risk of cutting people off.
 - **Phase 4 streaming/speculative STT**: measured not worthwhile on this machine (Whisper is 0.4–0.7 s; best case saves 0.3–0.5 s for a lot of complexity and extra GPU load). Only reconsider for CPU-only machines where Whisper takes 2–4 s.
@@ -111,4 +111,4 @@ RAM budget is ever relaxed. All survey scripts, clips and downloads were deleted
 - Importing `llama_cpp` before `nlp.clSLM` fails on Windows (the CUDA DLL folders are registered by `clSLM`); import `nlp.clSLM` first in scripts.
 - `openwakeword.Model(wakeword_models=…)` raises `TypeError` here; the mic uses `wakeword_model_paths=` as a fallback — copy that in test scripts.
 - `core.json` is rewritten by the app (the input device changed on its own); don't treat a modified `core.json` in `git status` as mine.
-- Scratch experiments (echo recordings, simulations, AEC/TTS candidates) lived in the session scratchpad and are gone; their conclusions are in this file and in `docs/context/voice-pipeline.md`.
+- Scratch experiments (echo recordings, simulations, AEC/TTS candidates) lived in the session scratchpad and are gone; their conclusions are in this file, `docs/context/voice-pipeline.md` and `docs/context/tts.md`.

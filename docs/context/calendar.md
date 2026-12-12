@@ -1,39 +1,27 @@
 # Calendar
 
-Read when working on `src/clCalendarWidget.py`, the side drawer (`src/ui/clDashboardDrawer.py`, `src/ui/clDrawerControls.py`), the calendar handlers in `src/clUtilities.py`, or the Google Calendar integration. The look is the "U3" design from the drawer design canvas.
+Read when working on calendar events (`src/clUtilities.py` handlers, `src/utils/clCalendarEvents.py`, `web/js/calendar-model.js`), the web drawer (`calendar.js`, drawn as in `web-widgets.md`, Calendar drawer), or the Google Calendar integration. The look is the "U3" design from the drawer design canvas.
+Related: `daemon.md` (the voice dialogue contexts), `web-ui.md`, `docs/google_calendar_plan.md`.
 
-## Drawer layout (`DashboardDrawer`)
+## Data and service (UI-independent)
+Events are one JSON file each in `data/events/<id>.json` (gitignored runtime state), owned by `clUtilities.py` (`EVENTS_DIR`), which also runs notes, to-dos, alarms and reminders. Everything goes over MQTT:
+| Topic (in) | Payload | Handler |
+|---|---|---|
+| `jarvis/sys/calendar/create` | `{event, time_str, id?}` | `handle_calendar_create`: parses `time_str` with `dateparser` (`PREFER_DATES_FROM: future`, after `normalize_time_string` fixes "a.m." / "930 pm" spellings), writes the file (1 h long, `colorId "1"`, `source: "local"`; a given `id` **overwrites** that file: that is how an edit works), republishes the list, speaks "Event 'x' scheduled for …". Missing `event` → feedback `request_calendar_add` ("What event would you like to schedule?"); missing `time_str` → `request_calendar_time` ("When is this event?"); unparseable → "I couldn't figure out the time for that event, sir." |
+| `jarvis/sys/calendar/request` | `{action: read\|list}` / `{action: daily_briefing}` | `handle_calendar_list` / `handle_calendar_briefing` |
+| `jarvis/sys/calendar/control` | `{action: delete, id}` | `handle_calendar_delete` (removes the file, republishes) |
+| out: `jarvis/sys/calendar/status` | `{status, events:[…]}` sorted by `sort_key` | what both dashboards draw |
+Two requests on `jarvis/sys/calendar/request` (`handle_calendar_request`): `calendar.list` (`{action: "list"}`, what the web drawer sends) only republishes the list; `calendar.read` (intent `calendar_read`: "what's on my calendar", `{action: "read"}`) republishes it **and speaks the next three upcoming events with their day** (`handle_calendar_agenda`: "Your next 3 events are 'Gym' today at 06:00 PM; 'Dentist' tomorrow at 09:00 AM; 'Flight' Friday, December 18 at 02:30 PM."; none: "You have nothing coming up on your calendar, sir."). The daemon lists `calendar.read` in `actuator_self_reports` so it does not add its own reply. Keep the drawer on `calendar.list`: it asks on every start and open, and must stay silent. The other spoken agenda is the **daily briefing** (the daemon requests it when an alarm is dismissed): "Good morning sir. You have N events today. Your first event is 'x' at 9:00 AM." (no events: "…no events on your calendar for today."). The dashboards create/edit by publishing `calendar/create` themselves (the web page via `bridge`; `createPayload` in `calendar-model.js` builds `{event, time_str: "yyyy-MM-dd HH:mm", id?}`) and delete with `calendar/control`.
+Voice creation: the `calendar.create` schema carries `event`, `time_str` and `id` next to the older `title/time/am_pm/day/date`, because `prepare` drops unknown fields; the follow-up answers ("what event?", "when?") dispatch `calendar.create` too (`daemon.md`).
 
-Top to bottom, in a 400 px drawer (350 px below 1920 px; `clUI._calendar_drawer_width` is the single rule):
-
-1. **`CalendarWidget`**: header (month title + year, optional Google sync label, `<` `>`, Today), the DAY / WEEK / MONTH pill (`SegmentedControl`), then the grid. It takes its natural height; the sheet takes the rest (don't give the calendar a stretch factor).
-2. **The sheet** (`QFrame#DaySheet`, rounded top, orange top edge), in this order: drag handle, **`DayAgenda`** (the selected day: "Fri 9 / 4 EVENTS / +", its events, then links to the next two busy days), a divider, **`WidgetCarousel`** (round icon dock + the stack of To-do / Reminders / Media / Lights widgets), and the **`MediaPill`**.
-3. A faint orange glow behind the header is painted in `DashboardDrawer.paintEvent`.
-
-`clUI.py` depends on these attributes, so keep them: `drawer.calendar` (`load_events`, `update_scaling`), `drawer.up_next` (`load_events`; it is the `DayAgenda`), `drawer.carousel` (`stack`, `todo_widget`, `reminder_widget`, `media_widget`, `lights_widget`, `update_indicator`), `drawer.media_pill` (`update_status`, fed from `_handle_media_status`), `drawer.update_scaling`.
-
-### Calendar modes
-
-`current_mode` is `month` (square-cell grid), `week` (one row), `day` (grid hidden, the sheet *is* the day) or `year` (month picker, opened by clicking the title; the pill shows nothing selected). `current_date` is the selected day; `day_selected_signal` fires on any selection change and drives the sheet. `<` `>` step a month / week / day / year by mode (month steps clamp the day). The sync label (`set_sync_status`) is hidden until the Google integration drives it.
-
-### Sizing rules (each cost a bug once)
-
-- **Day cells are squares.** The calendar sets its own height from its width (`fitted_height`/`_fit`, from `resizeEvent` and `update_ui`) and pins every cell to the cell width. Height depends only on width, so there is no resize feedback loop. Month shows exactly its week rows (4-6); week is one row; the year picker is as tall as a 5-row month so the panel doesn't jump.
-- **The UI scaler wraps `setFixedSize`/`setFixedHeight`/`setFixedWidth`/`resize`** and multiplies their arguments by the screen scale. Pass them *unscaled* values, or pin an already-scaled size with `setMinimumHeight`+`setMaximumHeight` (`_exact_height`), which are not wrapped. In tests/harnesses use `resizeUnscaled` for drawer-sized windows.
-- **`ElidedLabel`** (single-line, ellipsis) asks for the full text width plus one average character (what `QLabel` itself asks for) but has a minimum width of 0, so a long title can't widen the drawer. Long calendar titles (a week range, "Wednesday") switch to the smaller `DrawerMonthTitleSmall` for the same reason.
-- Anything small and round is hand-painted (`RoundButton`, `EventDot`, `DayBars`, the media cover); see `docs/context/ui.md`. `RoundButton` overrides the global `QPushButton` stylesheet, otherwise the global square border shows under the circle.
-
-### Orange budget ("U3")
-
-Orange marks *surfaces*: cell/sheet/pill borders, the sheet's tint, hairlines, the glow, and state (selected day, active pill segment/dock icon, badge, `+`, play). Text and event marks are warm cream (`#ffe6cc`, `#fff4e6`, dim `#a89a8c`); local events are solid dots/bars and Google ones hollow, plus a GOOGLE tag. There is no teal anywhere.
-
-## Event model
+## Event model (Python `clCalendarEvents.py` and its JS port `calendar-model.js`: keep them in step)
 
 - Events use Google Calendar's resource shape: `id`, `summary`, `start`/`end` holding `dateTime` (timed) or `date` (all-day), plus `source`. Locally created events are stored one-per-file in `data/events/` and stamped `source: "local"`.
 - **Never read `ev['start']['dateTime']` directly.** Go through `src/utils/clCalendarEvents.py` (`event_start`, `is_all_day`, `time_label`, `is_upcoming`, `sort_key`, `starts_on`, `is_editable`). It converts tz-aware times to local wall-clock (don't just strip `tzinfo`), handles all-day events, and returns `None`/sorts last for unreadable events instead of raising.
 - `is_editable`: only `source == "local"` (and not `readOnly`) events open the edit dialog from the sheet (there are no per-row buttons; the dialog has Delete). Google events are read-only until write-back exists.
 - A new event from `+` defaults to the selected day.
 - Gotcha: `strftime("%-d")` is invalid on Windows; build day numbers from `dt.day`.
+- The JS port differs on purpose in two places: `timeLabel` is 24-hour `HH:MM` (Python's default is `%I:%M %p`, "All day" in both), and a bare `date` is built from its parts (`new Date("2026-11-22")` would be UTC midnight). The JS grids are Monday-first. Tests: `tests/test_clCalendarEvents.py`, `test_webCalendarModel.py`, calendar handlers in `test_clUtilities.py`.
 
 ## Google Calendar integration (prepared, not built)
 
