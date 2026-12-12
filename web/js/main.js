@@ -17,6 +17,7 @@ import { startAudioPills } from "./audiopills.js";
 import { logsWindow } from "./logs.js";
 import { updatesWindow } from "./updates.js";
 import { claudeWindow } from "./claude.js";
+import { spotifyWindow } from "./spotify-browser.js";
 import { startCalendar } from "./calendar.js";
 import { startShell, currentMode } from "./shell.js";
 import { bindPillLabel } from "./pillmarquee.js";
@@ -155,7 +156,9 @@ bridge.on("jarvis/sys/ui_control", (p) => {
 });
 
 // pinned windows come back after a restart; ?open=media,... opens more (handy for screenshots)
-const byId = (id) => WIDGETS.find(x => x.def && (x.def.id === id || x.label.toLowerCase() === id));
+// windows with no dock pill (opened from another window's button) are found too: restore after a restart, pin back, "show ..."
+const EXTRA = [{ def: spotifyWindow, label: "Spotify Browser" }];
+const byId = (id) => [...WIDGETS, ...EXTRA].find(x => x.def && (x.def.id === id || x.label.toLowerCase() === id));
 // Every start puts back the windows that were open, like the last session left them (the dashboard itself reopens in the mode it was in, so a
 // cold start of the ecosystem is no different from a restart or a page reload).
 // They open once the system is online (boot.js `ready`): each asks its service for its data as it opens, and a service that is still starting

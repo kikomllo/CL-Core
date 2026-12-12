@@ -48,6 +48,19 @@ class TestSavedLayout:
 
 
 @node
+class TestSizeFor:
+    def test_a_saved_size_that_fits_is_kept(self):
+        assert run("console.log(JSON.stringify(M.sizeFor({w: 500, h: 300}, {w: 900, h: 620}, 1, 1920, 1080)))") == {"w": 500, "h": 300, "fixed": False}
+
+    def test_a_height_bigger_than_the_screen_goes_back_to_the_default_and_the_width_is_kept(self):
+        assert run("console.log(JSON.stringify(M.sizeFor({w: 732, h: 5330}, {w: 900, h: 620}, 1, 1080, 1920)))") == {"w": 732, "h": 620, "fixed": True}
+
+    def test_the_default_is_itself_kept_inside_a_small_viewport(self):
+        r = run("console.log(JSON.stringify(M.sizeFor({w: 100, h: 5000}, {w: 900, h: 620}, 1, 800, 400)))")
+        assert (r["w"], r["h"]) == (100, 400)
+
+
+@node
 class TestWindowsDrawn:
     def test_windows_are_not_drawn_in_the_overlay(self):
         assert run('console.log(JSON.stringify([M.windowsDrawn("overlay"), M.windowsDrawn("fullscreen"), M.windowsDrawn(undefined)]))') == [False, True, True]
@@ -65,5 +78,5 @@ class TestWindowManager:
         assert "if (!windowsDrawn(" in self.ui
 
     def test_every_window_gets_a_saved_layout_when_it_opens_and_nothing_is_saved_from_a_hidden_one(self):
-        assert "if (!layout) persist(def.id, el);" in self.ui
+        assert "if (!layout || (sane && sane.fixed)) persist(def.id, el);" in self.ui
         assert "if (!r.width || !r.height) return;" in self.ui

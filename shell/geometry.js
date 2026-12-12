@@ -1,5 +1,5 @@
 // The shell's pure logic (tests/test_shellGeometry.py runs it under node): where the window goes in each mode, which display, which
-// mode to start in. Mirrors the Qt dashboard (src/clUI.py): the overlay is a 200x200 box (the Qt one is 200x400 with the orb in its middle, which sat 200 px up the screen; the orb's bloom ends 100 px from its centre and its loudest wave is 50, so a square holds it) scaled by UIScaler, 20 px in from the bottom
+// mode to start in. The overlay is a 200x200 box (the orb's bloom ends 100 px from its centre and its loudest wave is 50, so a square holds it), 20 px in from the bottom
 // right of the primary monitor's available area; the saved mode is reopened on every start (the overlay on a first run).
 
 const OVERLAY_W = 200, OVERLAY_H = 200, MARGIN = 20;
@@ -15,10 +15,21 @@ function overlayBounds(bounds, workArea) {
   return { x: workArea.x + workArea.width - width - MARGIN, y: workArea.y + workArea.height - height - MARGIN, width, height };
 }
 
-/** The saved state file, whatever it holds: {mode, displayId}. Anything unusable falls back to the overlay. */
+/** The saved state file, whatever it holds: {mode, displayId, displayKey}. Anything unusable falls back to the overlay. */
 function normalizeState(raw) {
   const r = raw && typeof raw === "object" ? raw : {};
-  return { mode: MODES.includes(r.mode) ? r.mode : "overlay", displayId: Number.isFinite(r.displayId) ? r.displayId : null, floating: sanitizeFloating(r.floating) };
+  return { mode: MODES.includes(r.mode) ? r.mode : "overlay", displayId: Number.isFinite(r.displayId) ? r.displayId : null,
+    displayKey: typeof r.displayKey === "string" && /^[\w-]{1,64}$/.test(r.displayKey) ? r.displayKey : null, floating: sanitizeFloating(r.floating) };
+}
+
+/** What names a monitor to the page, which keeps a layout and zoom per monitor. Electron's display id is NOT stable (Windows hands the same monitor a new
+ *  one after a reconnect or a restart: the second monitor's layouts piled up under three ids and each new id started from nothing), so the key is the
+ *  monitor's name and its orientation; a display with no name falls back to its id. `d` is {id, label, bounds}. */
+function displayKey(d) {
+  const name = String((d && d.label) || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+  if (!name) return String(d && d.id);
+  const b = (d && d.bounds) || {};
+  return `${name}-${b.height > b.width ? "portrait" : "landscape"}`;
 }
 
 const FLOAT_MIN = { width: 160, height: 90 };
@@ -89,4 +100,4 @@ function reloadKind(input) {
   return null;
 }
 
-module.exports = { OVERLAY_W, OVERLAY_H, MARGIN, MODES, FLOAT_MIN, scaleFor, overlayBounds, normalizeState, sanitizeFloating, floatBounds, startMode, pickDisplay, pointerFor, modeFromAction, reloadKind };
+module.exports = { displayKey, OVERLAY_W, OVERLAY_H, MARGIN, MODES, FLOAT_MIN, scaleFor, overlayBounds, normalizeState, sanitizeFloating, floatBounds, startMode, pickDisplay, pointerFor, modeFromAction, reloadKind };

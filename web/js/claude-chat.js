@@ -86,7 +86,19 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
     const scroll = h("div", { class: "cc-scroll", tabindex: "-1", hidden: true }, empty, list);
     const s = { id, title: "New session", store: createStore(), els: new Map(), open: new Set(), redraw: new Map(), empty, list, scroll, stick: true, top: 0, history: [], historyAt: -1, recall: "",
       text: "", attachments: [], turnStart: 0, unread: false };
-    scroll.addEventListener("scroll", () => { if (s !== S || scroll.hidden) return; s.stick = nearBottom(s); s.top = scroll.scrollTop; jump.hidden = s.stick; });
+    // Following the answer is the default, and the reader's choice to stop: the moment they scroll UP (the wheel, a touch drag, the keys, the scroll
+    // bar: the position goes up, which the stream's own scrolling never does) it stops following, even before they are 90 px away. The stream scrolls
+    // to the bottom each frame, which used to cancel a small or smooth scroll, so nobody could leave. It follows again only when they come back to
+    // the bottom (or press the jump button).
+    const leave = () => { if (s !== S) return; s.stick = false; jump.hidden = false; };
+    scroll.addEventListener("wheel", (e) => { if (e.deltaY < 0) leave(); }, { passive: true });
+    let lastTop = 0;
+    scroll.addEventListener("scroll", () => {
+      if (s !== S || scroll.hidden) return;
+      const up = scroll.scrollTop < lastTop - 1; lastTop = scroll.scrollTop;
+      s.stick = up ? false : s.stick ? nearBottom(s) : nearBottom(s, 24);
+      s.top = scroll.scrollTop; jump.hidden = s.stick;
+    });
     scroll.addEventListener("click", () => { if (!getSelection()?.toString()) input.focus(); });
     body.insertBefore(scroll, jump);
     return s;
@@ -124,7 +136,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
   function closePanel() { pinned = false; auto = false; root.classList.remove("open"); }
 
   // ---------------------------------------------------------------- scrolling
-  const nearBottom = (s) => s.scroll.scrollHeight - s.scroll.scrollTop - s.scroll.clientHeight < 90;
+  const nearBottom = (s, within = 90) => s.scroll.scrollHeight - s.scroll.scrollTop - s.scroll.clientHeight < within;
   function toBottom(s, force) { if (force) s.stick = true; if (s.stick && s === S) requestAnimationFrame(() => { s.scroll.scrollTop = s.scroll.scrollHeight; jump.hidden = true; }); }
 
   // ---------------------------------------------------------------- the conversation

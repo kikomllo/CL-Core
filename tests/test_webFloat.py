@@ -1,5 +1,5 @@
 """Pinning and unpinning a window must hand it over without a gap and without a shift. The behaviour needs a real Electron to see (see the
-JARVIS_SHELL_FLOATS recipe in docs/web_ui_plan.md); these pin the protocol so a refactor cannot quietly drop a step."""
+JARVIS_SHELL_FLOATS recipe in docs/context/web-shell.md); these pin the protocol so a refactor cannot quietly drop a step."""
 import os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

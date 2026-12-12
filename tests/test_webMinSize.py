@@ -1,6 +1,6 @@
 """Every widget's minimum size is fit to its content (web/js/ui.js `fitMin`), and the Spotify widget's seek row steps aside for the volume fader.
 The measurement itself needs a real layout engine; it was checked by rendering all nine widgets at their measured minimums in the desktop shell
-(JARVIS_SHELL_TEST, see docs/web_ui_plan.md). These tests keep the rules that make that measurement meaningful from being undone."""
+(JARVIS_SHELL_TEST, see docs/context/web-shell.md). These tests keep the rules that make that measurement meaningful from being undone."""
 import glob
 from webcss import web_css
 import os
@@ -32,7 +32,7 @@ class TestFitToContent:
     def test_the_scrolling_regions_every_widget_has_are_all_declared_elastic(self):
         # a scrolling region in a widget must be in ELASTIC, or its whole content would count as the minimum (a log is thousands of lines tall)
         elastic = re.search(r"const ELASTIC = \[(.*?)\];", UI, re.S).group(1)
-        for cls in (".mod-list", ".rem-grid", ".set-pages", ".tabs-pill", ".t-screen", ".cl-screen"):
+        for cls in (".mod-list", ".rem-grid", ".set-pages", ".tabs-pill", ".t-screen", ".cl-term"):
             assert cls in elastic, cls
 
     def test_the_measurement_puts_the_dom_back(self):
@@ -59,8 +59,25 @@ class TestHoverOverlaysCountTowardsTheMinimum:
 class TestSeekRowStepsAsideForTheFader:
     def test_while_the_fader_shows_the_seek_row_leaves_room_for_it(self):
         # the fader is drawn over the right edge (8 + 28 px): without this the mute button sits on the song's total time
-        assert re.search(r"\.media:hover \.m-seek \{ padding-right: calc\(26 \* var\(--u\)\); \}", CSS)
+        assert re.search(r"\.media:hover :is\([^)]*\.m-seek[^)]*\) \{ padding-right: var\(--fader-room\); \}", CSS)
+
+    def test_the_transport_buttons_step_aside_too_and_the_room_matches_what_fitmin_reserves(self):
+        # the measured minimum reserves 28 (fader) + 8 (edge) + OVERLAY_GAP - 18 (padding) = 32: the rows get exactly that on hover, or the buttons sit ~5 px from the bar
+        assert re.search(r"\.media:hover :is\([^)]*\.m-transport[^)]*\)", CSS)
+        assert "--fader-room: calc(32 * var(--u))" in CSS
+        assert "const OVERLAY_GAP = 14;" in UI
 
     def test_the_shift_is_animated_like_the_fader_itself(self):
-        rule = re.search(r"\.m-seek \{[^}]*\}", CSS).group(0)
+        rule = re.search(r"\.m-title, \.m-artist, \.m-transport, \.m-seek \{[^}]*\}", CSS).group(0)
         assert "transition: padding-right .2s" in rule
+
+
+class TestSpotifyBrowserTabsCountTowardsTheMinimum:
+    def test_the_two_tabs_are_measured_not_elastic_and_never_shrink(self):
+        # a scrolling pill measured as 0 wide let the window go narrower than "My playlists" + "Search Spotify" + the refresh button
+        assert '".tabs-pill:not(.fixed)"' in UI
+        assert re.search(r"\.sb-bar \.tabs-pill \{[^}]*flex: none; overflow: visible", CSS)
+
+    def test_the_refresh_button_keeps_its_room_on_the_other_tab(self):
+        js = read("web", "js", "spotify-browser.js")
+        assert 'refresh.style.visibility' in js and "refresh.hidden" not in js

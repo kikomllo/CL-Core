@@ -7,6 +7,7 @@ import logging
 import asyncio
 import json
 import jellyfish
+import socket
 import threading
 import time
 from typing import Tuple, Optional, Dict, Any, List
@@ -19,6 +20,7 @@ import aiohttp
 from utils.clEnvLoader import EnvLoader
 from utils.clLocalMedia import send_spotify_command, set_spotify_shuffle, set_spotify_repeat, seek_spotify, REPEAT_MODES
 from utils.clQueueTracker import QueueTracker, ADVANCED, DIVERGED, _normalize as _normalize_title
+from utils.clSpotifyBrowse import SpotifyBrowser, playback_args, uri_kind
 from utils.clYtMusicLyrics import YtMusicLyrics
 from utils.clLyrics import LyricsCache, cache_key, clean_title, estimate_line_times, first_artist, pick_search_result, title_variants
 
@@ -74,7 +76,10 @@ class SpotifyManager:
     JUMP_DURATION_TOLERANCE_MS = 1500   # same margin QueueTracker uses to match a local reading to a queued track
     JUMP_SETTLE_SECONDS = 5.0           # after a queue jump, readings from the tracks skipped over may still trickle in
     QUEUE_SKIP_GAP_SECONDS = 0.12   # between the skips of a queue jump, so the tracks in between are dropped, not heard
-    PREV_RESTART_SECONDS = 3.0      # Spotify's Previous restarts a track that has played longer than this; only a second press goes back
+    TRANSFER_LAUNCH_WAIT_SECONDS = 6.0  # a Spotify client launched just to receive playback needs this long to appear as a device
+    DEVICE_WAIT_SECONDS = 8.0       # play_uri / queue_add after waking Spotify: its device appears a few seconds late (measured), so ask again for this long
+    DEVICE_POLL_SECONDS = 1.5
+    PREV_RESTART_SECONDS = 3.0     # Spotify's Previous restarts a track that has played longer than this; only a second press goes back
 
     def __init__(self, debug_math: bool = True):
         self.base_dir: str = os.path.dirname(os.path.abspath(__file__))
@@ -137,6 +142,10 @@ class SpotifyManager:
         # Local copy of the up-next queue; fetched from the API on first
         # request, then followed through the free local media session.
         self.queue = QueueTracker()
+        # The Spotify Browser window's reads (my playlists, a search, a playlist's songs): see utils/clSpotifyBrowse.py. `browse_latest` is the newest request id
+        # of each kind, so a search that was typed over while it waited is dropped before it costs a request.
+        self.browser = SpotifyBrowser(self.sp, guard=self._check_rate_limit, note_429=self._note_429, cooldown_left=self._cooldown_left)
+        self.browse_latest: Dict[str, Any] = {}
         self._last_shuffle: Optional[bool] = None
         self._queue_refresh_blocked_until: float = 0.0
 
@@ -219,11 +228,22 @@ class SpotifyManager:
             return playback
         except spotipy.exceptions.SpotifyException as e:
             if e.http_status == 429:
-                retry_after = int(e.headers.get("Retry-After", 30)) if hasattr(e, 'headers') and e.headers else 30
-                self.api_cooldown_until = time.time() + retry_after
-                self.known_limit = max(1, self.rolling_request_count)
-                logging.error(f"HTTP 429 Too Many Requests! Cooldown set for {retry_after}s. Known limit recorded as {self.known_limit}.")
+                self._note_429(e)
             raise
+
+    def _note_429(self, e: BaseException) -> None:
+        """A 429: everyone waits out Retry-After (the playback poll as much as a browse call) and the request count that got us here is the known limit."""
+        headers = getattr(e, "headers", None)
+        try:
+            retry_after = int(headers.get("Retry-After", 30)) if headers else 30
+        except (TypeError, ValueError):
+            retry_after = 30
+        self.api_cooldown_until = time.time() + retry_after
+        self.known_limit = max(1, self.rolling_request_count)
+        logging.error(f"HTTP 429 Too Many Requests! Cooldown set for {retry_after}s. Known limit recorded as {self.known_limit}.")
+
+    def _cooldown_left(self) -> float:
+        return max(0.0, self.api_cooldown_until - time.time())
 
     # --- DEVICE WAKEUP ENGINE ---
     def _wake_up_spotify(self) -> None:
@@ -388,6 +408,20 @@ class SpotifyManager:
         if not device:
             self._wake_up_spotify()
             device = self._get_active_device()
+        return device
+
+    def _ensure_device_patient(self) -> Optional[str]:
+        """Like _ensure_active_device, but after waking Spotify it keeps asking for DEVICE_WAIT_SECONDS: the device shows up a few seconds after the client starts, and
+        the first command used to fail with "No active device found" although Spotify came up a moment later (measured). Used by play_uri and queue_add (the window)."""
+        device = self._ensure_active_device()
+        deadline = time.time() + self.DEVICE_WAIT_SECONDS
+        while not device and time.time() < deadline and self._check_rate_limit():
+            time.sleep(self.DEVICE_POLL_SECONDS)
+            try:
+                device = next((d.get("id") for d in self.sp.devices().get("devices", []) if d.get("is_active")), None)
+            except Exception as e:
+                logging.error(f"Failed to get Spotify devices: {e}")
+                break
         return device
 
     def _get_any_device(self) -> Optional[str]:
@@ -1156,6 +1190,66 @@ class SpotifyManager:
         self._last_state_change_time = time.time()
         return True, "Returned to previous track."
 
+    # --- MOVE PLAYBACK TO THIS COMPUTER (Spotify Connect) ---
+    def _this_computer_device(self, devices: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """The Connect device that is this machine: the desktop client names itself after the hostname. Failing
+        that, the only "Computer"-type device. Never a guess between several."""
+        host = socket.gethostname().lower()
+        for device in devices:
+            name = (device.get("name") or "").lower()
+            if name and (name == host or name.split(".")[0] == host.split(".")[0]):
+                return device
+        computers = [d for d in devices if (d.get("type") or "").lower() == "computer"]
+        return computers[0] if len(computers) == 1 else None
+
+    def _transfer_to_this_device(self) -> Tuple[bool, str]:
+        """"Switch music to this device": moves playback to this computer's Spotify client, keeping the play/pause
+        state. If the client is not running it is launched first and the device list asked again."""
+        devices = self.sp.devices().get("devices", [])
+        target = self._this_computer_device(devices)
+        if target is None and self._launch_spotify_app():
+            time.sleep(self.TRANSFER_LAUNCH_WAIT_SECONDS)
+            target = self._this_computer_device(self.sp.devices().get("devices", []))
+        if target is None:
+            return False, "I can't find Spotify on this computer."
+        if target.get("is_active"):
+            return True, "Music is already playing on this device."
+        playback = self._get_current_playback(force_refresh=True)
+        was_playing = bool(playback and playback.get("is_playing"))
+        self.sp.transfer_playback(device_id=target["id"], force_play=was_playing)
+        self._cached_playback_time = 0.0
+        self._local_playing_state = was_playing
+        self._last_state_change_time = time.time()
+        return True, "Music moved to this device."
+
+    # --- PLAY / QUEUE FROM THE SPOTIFY BROWSER WINDOW ---
+    def play_uri(self, uri: Optional[str] = None, context_uri: Optional[str] = None, offset_uri: Optional[str] = None) -> Tuple[bool, str]:
+        """A song (`uri`), or a playlist/album (`context_uri`) optionally starting at one of its songs (`offset_uri`, so the rest of it follows). Only valid Spotify
+        uris of the right kind reach the player. Starts Spotify if no device is active, as voice does."""
+        args = playback_args(uri, context_uri, offset_uri)
+        if args is None:
+            return False, "That is not something I can play."
+        device = self._ensure_device_patient()
+        if not device:
+            return False, "Spotify is not active on any device."
+        self.sp.start_playback(device_id=device, **args)
+        self._cached_playback_time = 0.0
+        self._local_playing_state = True
+        self._last_state_change_time = time.time()
+        return True, "Playing."
+
+    def queue_add(self, uri: Optional[str] = None) -> Tuple[bool, str]:
+        """Adds a song to the queue. If the Up Next drawer ever asked for the queue it is refreshed (one request; nobody watching means no request)."""
+        if uri_kind(uri) != "track":
+            return False, "That is not a song I can queue."
+        device = self._ensure_device_patient()
+        if not device:
+            return False, "Spotify is not active on any device."
+        self.sp.add_to_queue(uri, device_id=device)
+        if self.queue.loaded:
+            self.refresh_queue()
+        return True, "Added to the queue."
+
     # --- QUEUE ---
     def refresh_queue(self) -> bool:
         """The only place the queue costs an API request. False if blocked
@@ -1232,7 +1326,8 @@ class SpotifyManager:
                         search_query: Optional[str] = None, choice_index: Optional[int] = None,
                         enabled: Optional[bool] = None, mode: Optional[str] = None,
                         position_ms: Optional[int] = None, uri: Optional[str] = None,
-                        queue_index: Optional[int] = None) -> Tuple[bool, Any]:
+                        queue_index: Optional[int] = None, context_uri: Optional[str] = None,
+                        offset_uri: Optional[str] = None) -> Tuple[bool, Any]:
         """Clean router that delegates actions to the appropriate class helper methods."""
         self.last_command_local = False
         try:
@@ -1250,6 +1345,8 @@ class SpotifyManager:
                 return ok, "Restarting the song." if ok else "Spotify is not active."
             if action == "previous":                # "previous song": the one before this, not this one again
                 return self._go_to_previous_track()
+            if action == "transfer_here":           # "switch music to this device"
+                return self._transfer_to_this_device()
 
             if action in ["queue", "queue_refresh"]:
                 if action == "queue_refresh" or not self.queue.loaded:
@@ -1259,6 +1356,10 @@ class SpotifyManager:
 
             if action == "play_queue_item":
                 return self.play_queue_item(uri, queue_index)
+            if action == "play_uri":                # the Spotify Browser window: a song, or a playlist (from one of its songs)
+                return self.play_uri(uri, context_uri, offset_uri)
+            if action == "queue_add":
+                return self.queue_add(uri)
 
             if action in ["toggle", "next", "prev"]:
                 local_message = self._try_local_media_command(action)
@@ -1376,6 +1477,8 @@ class SpotifyManager:
             return False, f"Action '{action}' is not recognized."
                 
         except spotipy.exceptions.SpotifyException as e:
+            if e.http_status == 429:
+                self._note_429(e)
             if e.http_status == 403:
                 if action == "play" and not any([track_name, artist_name, playlist_name, search_query, choice_index]):
                     # Verify actual state -- a bare 403 doesn't always mean "already playing".
@@ -1392,6 +1495,33 @@ class SpotifyManager:
             return False, f"Spotify API Error: {e}"
         except Exception as e:
             return False, f"Internal Error: {str(e)}"
+
+# --- THE SPOTIFY BROWSER WINDOW'S READS ---
+BROWSE_ACTIONS = ("library", "search", "playlist_tracks")
+
+
+async def handle_browse(manager: SpotifyManager, mqtt_client, payload: Dict[str, Any]) -> None:
+    """Answers `library`, `search` and `playlist_tracks` (docs/spotify_backend_plan.md). The newest request id of a kind is noted at once, in the event loop, so a
+    request typed over while it waits for the lock is dropped (the call returns None) before it costs a Spotify request. No "Acknowledged" feedback, no status refresh."""
+    action, rid = payload.get("action"), payload.get("request_id")
+    try:
+        if action == "library":
+            answer = await asyncio.to_thread(manager.browser.library, bool(payload.get("force")))
+            topic, retain = "jarvis/sys/spotify_library", "error" not in answer or bool(answer.get("playlists"))      # an error with nothing to show must not replace a good retained list
+        else:
+            manager.browse_latest[action] = rid
+            is_current = lambda: manager.browse_latest.get(action) == rid           # noqa: E731
+            if action == "search":
+                answer = await asyncio.to_thread(manager.browser.search, payload.get("query"), payload.get("kinds"), payload.get("offset"), rid, is_current)
+                topic, retain = "jarvis/sys/spotify_search", False
+            else:
+                answer = await asyncio.to_thread(manager.browser.playlist_tracks, payload.get("playlist_id"), payload.get("offset"), rid, is_current)
+                topic, retain = "jarvis/sys/spotify_playlist", False
+        if answer is not None:
+            await mqtt_client.publish(topic, json.dumps(answer), retain=retain)
+    except Exception as e:                                       # noqa: BLE001 -- one failed read must not take the listener down
+        logging.error(f"Browse request {action} failed: {e}")
+
 
 # --- MQTT SERVICE LISTENER ---
 async def mqtt_service_listener(manager: SpotifyManager) -> None:
@@ -1427,6 +1557,13 @@ async def mqtt_service_listener(manager: SpotifyManager) -> None:
                                 continue
                                 
                             logging.info(f"Command Received: {payload}")
+
+                            # --- The Spotify Browser window's reads: answers on their own topics, run beside the loop (a slow one must not hold the next message) ---
+                            if payload.get("action") in BROWSE_ACTIONS:
+                                task = asyncio.create_task(handle_browse(manager, mqtt_client, payload))
+                                manager._background_tasks.add(task)
+                                task.add_done_callback(manager._background_tasks.discard)
+                                continue
                             
                             # --- Handle Direct Status Polls from UI ---
                             if payload.get("action") == "status":
@@ -1468,7 +1605,9 @@ async def mqtt_service_listener(manager: SpotifyManager) -> None:
                                 mode=payload.get("mode"),
                                 position_ms=payload.get("position_ms"),
                                 uri=payload.get("uri"),
-                                queue_index=payload.get("queue_index")
+                                queue_index=payload.get("queue_index"),
+                                context_uri=payload.get("context_uri"),
+                                offset_uri=payload.get("offset_uri")
                             )
                             
                             await mqtt_client.publish("jarvis/feedback", json.dumps({
@@ -1486,6 +1625,8 @@ async def mqtt_service_listener(manager: SpotifyManager) -> None:
                             if success:
                                 action_cmd = payload.get("action")
 
+                                if action_cmd == "queue_add" and manager.queue.loaded:       # the drawer shows the song that was just added
+                                    await mqtt_client.publish("jarvis/sys/spotify_queue", json.dumps(manager.queue_payload()), retain=True)
                                 if action_cmd in ["queue", "queue_refresh"]:
                                     await mqtt_client.publish("jarvis/sys/spotify_queue", json.dumps(manager.queue_payload()), retain=True)
                                     continue
@@ -1498,7 +1639,7 @@ async def mqtt_service_listener(manager: SpotifyManager) -> None:
                                 
                                 # 2. Always refresh status on explicit playback commands to keep UI synced
                                 # (Skipped after a local button press: clTerminal.py's media listeners already push it, no API needed.)
-                                if action_cmd in ["play", "pause", "toggle", "next", "prev", "previous", "rewind", "status", "play_queue_item"] and not manager.last_command_local:
+                                if action_cmd in ["play", "pause", "toggle", "next", "prev", "previous", "rewind", "transfer_here", "status", "play_queue_item", "play_uri"] and not manager.last_command_local:
                                     async def background_refresh():
                                         await asyncio.sleep(1.0)
                                         try:

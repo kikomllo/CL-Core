@@ -14,8 +14,9 @@ import { logsWindow } from "./logs.js";
 import { updatesWindow } from "./updates.js";
 import { claudeWindow } from "./claude.js";
 import { startBoot } from "./boot.js";
+import { spotifyWindow } from "./spotify-browser.js";
 
-const DEFS = [mediaWindow, lightsWindow, remindersWindow, todoWindow, notesWindow, settingsWindow, updatesWindow, claudeWindow, logsWindow];
+const DEFS = [mediaWindow, lightsWindow, remindersWindow, todoWindow, notesWindow, settingsWindow, updatesWindow, claudeWindow, logsWindow, spotifyWindow];
 
 // One fluid unit like the dashboard's, from the monitor the window is on (not the window: it is small), and again when it is dragged to another.
 function setUnit() {

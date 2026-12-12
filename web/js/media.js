@@ -3,9 +3,10 @@
 // Spotify's own volume is the hover fader from the "Media Widget Concept". Every send is the same spotify.control /
 // terminal.app_volume action the Qt widget used (ui/clMediaWidget.py).
 import { bridge } from "./bridge.js";
-import { h, icon, loadUiState, saveUiState } from "./ui.js";
+import { h, icon, loadUiState, saveUiState, toggleWindowAnywhere, shownAnywhere } from "./ui.js";
 import { savedChoice } from "./session-model.js";
 import { lyrics } from "./lyrics.js";
+import { spotifyWindow } from "./spotify-browser.js";
 
 const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const REPEAT_CYCLE = { off: "context", context: "track", track: "off" };
@@ -41,10 +42,12 @@ export const mediaWindow = {
     const muteBtn = h("button", { class: "bare mute", title: "Mute Spotify", "aria-label": "Mute" }, icon("speaker.svg", { size: 16 }));
     const fader = h("div", { class: "fader" }, vol, muteBtn);
 
-    const qBtn = h("button", { class: "round tab", title: "Up Next", "aria-label": "Up next queue" }, icon("list.svg", { size: 13 }), h("i"));
-    const lyBtn = h("button", { class: "round tab mid", title: "Lyrics", "aria-label": "Toggle lyrics" }, icon("music.svg", { size: 15 }), h("i"));
-    const avBtn = h("button", { class: "round tab", title: "App Volume", "aria-label": "App volume" }, icon("headphones.svg", { size: 13 }), h("i"));
-    const tabs = h("div", { class: "m-tabs" }, qBtn, lyBtn, avBtn);
+    const qBtn = h("button", { class: "round tab", title: "Up Next", "aria-label": "Up next queue" }, icon("list.svg", { size: 15 }), h("i"));
+    const lyBtn = h("button", { class: "round tab", title: "Lyrics", "aria-label": "Toggle lyrics" }, icon("music.svg", { size: 15 }), h("i"));
+    const avBtn = h("button", { class: "round tab", title: "App Volume", "aria-label": "App volume" }, icon("headphones.svg", { size: 15 }), h("i"));
+    const plBtn = h("button", { class: "round tab", title: "Playlists: browse and play", "aria-label": "Open the Spotify playlist browser" },
+      icon("playlists.svg", { size: 16 }), h("i"), h("span", { class: "out" }, icon("arrow_up_right.svg", { size: 10 })));
+    const tabs = h("div", { class: "m-tabs" }, qBtn, lyBtn, avBtn, plBtn);
 
     const qCaption = h("span", { class: "dim" }, "Loading…"), qRows = h("div", { class: "q-rows" });
     const qRefresh = h("button", { class: "round xs", title: "Refresh from Spotify", "aria-label": "Refresh queue from Spotify" }, icon("refresh.svg", { size: 11 }));
@@ -126,6 +129,14 @@ export const mediaWindow = {
     lyBtn.onclick = () => { lyrics.setEnabled(!lyrics.enabled); showLy(); };
     showLy();
 
+    // ----- the playlist browser (a window; it also floats, so the shell is asked as well as the dashboard) -----
+    let alive = true;
+    const showPl = () => { if (alive) plBtn.classList.toggle("on", shownAnywhere(spotifyWindow)); };
+    plBtn.onclick = () => { toggleWindowAnywhere(spotifyWindow); setTimeout(showPl, 120); };
+    window.addEventListener("windows-changed", showPl);
+    if (window.jarvisShell && window.jarvisShell.onFloating) window.jarvisShell.onFloating(showPl);
+    showPl();
+
     // ----- drawers (one open at a time) -----
     const setDrawer = (which) => {
       st.drawer = st.drawer === which ? null : which;
@@ -195,13 +206,14 @@ export const mediaWindow = {
       const sl = h("input", { type: "range", min: 0, max: 100, class: "slider av-vol", "aria-label": "App volume" });
       let cur = app;
       dev.onclick = () => {
-        const pick = (id) => { menu.remove(); bridge.act("terminal.app_volume", { action: "set_app_output_device", target: cur.id, device_id: id, silent: true }); };
+        const away = (ev) => { if (!menu.contains(ev.target)) { menu.remove(); removeEventListener("pointerdown", away); } };      // a press on the menu's own items is a pick: removing it on the press would drop the click
+        const pick = (id) => { menu.remove(); removeEventListener("pointerdown", away); bridge.act("terminal.app_volume", { action: "set_app_output_device", target: cur.id, device_id: id, silent: true }); };
         const menu = h("div", { class: "menu" }, h("button", { onclick: () => pick("") }, "System Default"),
           ...devices.map(d => h("button", { onclick: () => pick(d.id || "") }, d.name || "Unknown device")));
         const r = dev.getBoundingClientRect();
         Object.assign(menu.style, { left: Math.min(r.left, innerWidth - 260) + "px", top: r.bottom + "px" });
         document.body.append(menu);
-        setTimeout(() => addEventListener("pointerdown", () => menu.remove(), { once: true }), 0);
+        setTimeout(() => addEventListener("pointerdown", away), 0);
       };
       pl.onclick = () => cur.media_player && bridge.act("terminal.app_volume", { action: "toggle_app_playback", target: cur.media_player, silent: true });
       mu.onclick = () => bridge.act("terminal.app_volume", { action: "toggle_app_mute", target: cur.id, silent: true });
@@ -233,6 +245,6 @@ export const mediaWindow = {
 
     ctl({ action: "status" });
     setTimeout(() => fitHeight(body), 60);          // open at the height the content needs, not the default box
-    return { onClose() { clearInterval(tick); clearTimeout(queueTimer); [offStatus, offQueue, offDev, offApps].forEach(f => f()); } };
+    return { onClose() { alive = false; window.removeEventListener("windows-changed", showPl); clearInterval(tick); clearTimeout(queueTimer); [offStatus, offQueue, offDev, offApps].forEach(f => f()); } };
   },
 };

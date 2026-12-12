@@ -1,0 +1,71 @@
+/* ---------- Spotify Browser window (web/js/spotify-browser.js; the "Spotify Browser prototype" design canvas) ---------- */
+.sb { position: relative; height: 100%; display: flex; flex-direction: column; padding: calc(12 * var(--u)) calc(14 * var(--u)) calc(10 * var(--u)); background: linear-gradient(180deg, #1b0c03, #0e0500); }
+.sb-search { flex: none; display: flex; align-items: center; gap: calc(8 * var(--u)); height: calc(34 * var(--u)); padding: 0 calc(8 * var(--u)) 0 calc(12 * var(--u)); border-radius: 999px;
+  background: rgba(35,17,4,.85); border: 1px solid rgba(255,160,0,.35); color: var(--accent); }
+.sb-search:focus-within { border-color: var(--accent); }
+.sb-input { flex: 1; min-width: 0; background: none; border: 0; outline: none; color: var(--text); font: inherit; font-size: calc(13 * var(--u)); user-select: text; }
+.sb-input::placeholder { color: var(--text-dim); }
+.sb-bar { flex: none; display: flex; align-items: center; gap: calc(8 * var(--u)); margin-top: calc(8 * var(--u)); }
+/* the two tabs never shrink or scroll: the window's minimum is measured with them (and the refresh button, kept in place but invisible on the other tab), so "Search Spotify" is never cut off */
+.sb-bar .tabs-pill { margin: 0; flex: none; overflow: visible; }
+.sb-bar .sb-grow { flex: 1; }
+.sb-cap { flex: none; min-height: calc(16 * var(--u)); margin: calc(8 * var(--u)) calc(2 * var(--u)) calc(4 * var(--u)); font-size: calc(11 * var(--u)); letter-spacing: .04em; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sb-scroll { flex: 1; min-height: 0; overflow-y: auto; border-top: 1px solid var(--divider); padding-top: calc(6 * var(--u)); display: flex; flex-direction: column; gap: calc(2 * var(--u)); }
+.sb-scroll > * { flex: none; }
+.sb-scroll.busy { opacity: .55; transition: opacity .15s; }
+.sb-head { padding: calc(8 * var(--u)) calc(8 * var(--u)) calc(2 * var(--u)); font-size: calc(11 * var(--u)); font-weight: 800; letter-spacing: .14em; text-transform: uppercase; color: var(--title-accent); }
+
+.sb-row { display: flex; align-items: center; gap: calc(8 * var(--u)); padding: calc(5 * var(--u)) calc(8 * var(--u)); border-radius: calc(10 * var(--u)); }
+.sb-row:hover { background: var(--row-hover); }
+.sb-row.on { background: var(--row-active); }
+.sb-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: calc(12 * var(--u)); padding: 0; border: 0; background: none; color: inherit; text-align: left; border-radius: calc(8 * var(--u)); }
+.sb-num { flex: none; width: calc(22 * var(--u)); text-align: right; font-size: calc(11 * var(--u)); color: var(--text-dim); }
+.sb-row.on .sb-num { color: var(--accent); }
+.sb-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: calc(2 * var(--u)); }
+.sb-title { font-size: calc(14 * var(--u)); font-weight: 700; color: var(--cream); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sb-main:hover .sb-title { color: var(--accent-hover); }
+.sb-row.on .sb-title { color: var(--accent); }
+.sb-sub { font-size: calc(12 * var(--u)); color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sb-meta { flex: none; font-size: calc(11 * var(--u)); color: var(--text-dim); }
+.sb-eq { flex: none; display: none; align-items: flex-end; gap: calc(2 * var(--u)); height: calc(12 * var(--u)); } .sb-row.on .sb-eq { display: inline-flex; }
+.sb-eq i { width: calc(3 * var(--u)); border-radius: 1px; background: var(--accent); } .sb-eq i:nth-child(1) { height: 60%; } .sb-eq i:nth-child(2) { height: 100%; } .sb-eq i:nth-child(3) { height: 40%; }
+.sb-acts { flex: none; display: flex; align-items: center; gap: calc(6 * var(--u)); opacity: 0; transition: opacity .12s; }
+.sb-row:hover .sb-acts, .sb-row:focus-within .sb-acts { opacity: 1; }
+.sb-acts .round { width: calc(28 * var(--u)); height: calc(28 * var(--u)); }
+.sb-acts .round.play { background: rgba(255,150,0,.12); border-color: var(--panel-border-strong); }
+.sb-acts .locked { border-style: dashed; color: var(--text-dim); }
+
+/* the cover: an orange placeholder with a note, the picture over it once it has loaded (a failed one is removed and the placeholder stays) */
+.sb-cover { position: relative; flex: none; width: calc(40 * var(--u)); height: calc(40 * var(--u)); border-radius: calc(7 * var(--u)); overflow: hidden; display: grid; place-items: center; color: rgba(255,244,230,.75);
+  background: linear-gradient(135deg, #b8620a, #4a1f03); }
+.sb-cover.song { border-radius: calc(5 * var(--u)); }
+/* a playlist's cover is its own play button: a dark veil and a play triangle appear on it when it is pointed at */
+.sb-cover-btn { flex: none; position: relative; padding: 0; margin-right: calc(4 * var(--u)); border: 0; background: none; border-radius: calc(7 * var(--u)); }
+.sb-cover-btn::before { content: ""; position: absolute; inset: 0; border-radius: inherit; background: rgba(0,0,0,.5); opacity: 0; transition: opacity .12s; z-index: 1; }
+.sb-cover-btn::after { content: ""; position: absolute; left: 50%; top: 50%; z-index: 2; transform: translate(-35%, -50%); opacity: 0; transition: opacity .12s;
+  border-left: calc(12 * var(--u)) solid var(--cream); border-top: calc(8 * var(--u)) solid transparent; border-bottom: calc(8 * var(--u)) solid transparent; }
+.sb-cover-btn:hover::before, .sb-cover-btn:focus-visible::before, .sb-cover-btn:hover::after, .sb-cover-btn:focus-visible::after { opacity: 1; }
+.sb-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.sb-cover.big { width: calc(52 * var(--u)); height: calc(52 * var(--u)); border-radius: calc(9 * var(--u)); }
+
+/* inside a playlist */
+.sb-open { flex: none; display: flex; align-items: center; gap: calc(12 * var(--u)); padding-bottom: calc(10 * var(--u)); }
+.sb-open .sb-text { gap: calc(3 * var(--u)); }
+.sb-open .sb-title { font-size: calc(16 * var(--u)); font-weight: 800; color: #fff; }
+.sb-btn-play { flex: none; display: inline-flex; align-items: center; gap: calc(6 * var(--u)); height: calc(30 * var(--u)); padding: 0 calc(14 * var(--u)); border-radius: 999px; border: 1px solid var(--accent); background: var(--accent); color: #180a02; font-weight: 800; font-size: calc(12 * var(--u)); }
+.sb-btn-play:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.sb-open .round { flex: none; width: calc(30 * var(--u)); height: calc(30 * var(--u)); }
+
+.sb-state { display: flex; flex-direction: column; align-items: center; gap: calc(8 * var(--u)); padding: calc(26 * var(--u)) calc(16 * var(--u)); text-align: center; color: var(--text-dim); font-size: calc(12 * var(--u)); line-height: 1.5; }
+.sb-state b { font-size: calc(13 * var(--u)); font-weight: 700; color: var(--text); }
+.sb-state .glyph { display: grid; place-items: center; width: calc(44 * var(--u)); height: calc(44 * var(--u)); border-radius: 50%; border: 1px dashed var(--panel-border-strong); color: var(--accent); }
+.sb-state.error b { color: var(--title-accent); }
+.sb-more { align-self: center; margin: calc(8 * var(--u)) 0 calc(4 * var(--u)); }
+.sb-toast { position: absolute; left: 50%; bottom: calc(14 * var(--u)); transform: translateX(-50%); max-width: 88%; padding: calc(7 * var(--u)) calc(16 * var(--u)); border-radius: 999px; border: 1px solid var(--accent);
+  background: #2a1405; color: var(--cream); font-size: calc(12 * var(--u)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 calc(6 * var(--u)) calc(18 * var(--u)) rgba(0,0,0,.5); pointer-events: none; }
+.sb-toast.error { border-color: var(--title-accent); color: #ffcba0; }
+.sb button:focus-visible, .sb input:focus-visible { outline: 2px solid var(--accent-hover); outline-offset: 1px; }
+
+/* the media widget's fourth circle: it opens a window, so a small arrow sits on its corner */
+.tab .out { position: absolute; top: calc(-4 * var(--u)); right: calc(-4 * var(--u)); width: calc(13 * var(--u)); height: calc(13 * var(--u)); display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: #180a02; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { .sb-scroll.busy { transition: none; } }

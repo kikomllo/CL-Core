@@ -67,9 +67,10 @@ export const nominalHeight = ({ before, after, size }) => {
 /** Where the column goes in the gap between the visualizer and the pills. `space` is {visTop, maxBottom} in design px from the centre line
  *  (visTop: the lowest the visualizer reaches, plus a margin; maxBottom: the highest pill, minus the padding). The column stays at its default
  *  place while it fits above it; when it does not it is lowered, never past `maxBottom` (the pills keep their padding). When even the whole
- *  gap is too small it gives way in this order: the font shrinks (`fit`, a factor on the user's size) down to 75 %; the outermost rows are
- *  dropped until one is left on each side (so the current line always has some context); the font shrinks further, down to `floor`; and only
- *  then are the last rows dropped. Returns {fit, bottom, before, after} (`before` / `after` are the counts really shown).
+ *  gap is too small the outermost rows are HIDDEN, never the font shrunk: the user's size is kept, and a row that would leave the space reserved
+ *  for the lyrics is simply not shown (a longer gap, a smaller zoom, brings it back). The rows go from the outside in, the upcoming and the
+ *  finished ones in turn. Only when even the current line alone does not fit does its font shrink (`fit`, a factor on the user's size, down to
+ *  `floor`). Returns {fit, bottom, before, after} (`before` / `after` are the counts really shown).
  *  If nothing fits it still sits on the pills' padding and reaches up into the visualizer, never down into the pills. */
 export function plan(s, space, floor = 0.45) {
   const room = space.maxBottom - space.visTop, home = Math.min(REF_BOTTOM, space.maxBottom);
@@ -78,13 +79,9 @@ export function plan(s, space, floor = 0.45) {
   const done = () => ({ fit, bottom: Math.min(space.maxBottom, space.visTop + need(fit, before, after)), before, after });
   if (need(1, before, after) <= home - space.visTop) return { fit, bottom: home, before, after };
   if (need(1, before, after) <= room) return done();
-  const shrink = (to) => { while (fit > to && need(fit, before, after) > room) fit = Math.max(to, Math.round((fit - 0.02) * 100) / 100); };
-  const drop = (min) => {
-    while (need(fit, before, after) > room) {
-      const minB = Math.min(min, s.before), minA = Math.min(min, s.after);
-      if (after > minA && after >= before) after--; else if (before > minB) before--; else if (after > minA) after--; else break;
-    }
-  };
-  shrink(0.75); drop(1); shrink(floor); drop(0);
+  while (need(fit, before, after) > room) {
+    if (after > 0 && after >= before) after--; else if (before > 0) before--; else if (after > 0) after--; else break;
+  }
+  while (fit > floor && need(fit, before, after) > room) fit = Math.max(floor, Math.round((fit - 0.02) * 100) / 100);      // the current line alone is too tall: the last resort
   return done();
 }

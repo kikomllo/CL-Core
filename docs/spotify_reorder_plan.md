@@ -72,7 +72,7 @@ Rows without a `uri` stay non-movable, as with click-to-play. Drawer state persi
 
 ## Docs
 
-`docs/context/cross-platform.md` (the Spotify queue section: new action, the scope, why the queue itself cannot be reordered), `docs/context/ui.md` (row controls), and the `--auth` step wherever Spotify setup is described.
+`docs/context/cross-platform.md` (the Spotify queue section: new action, the scope, why the queue itself cannot be reordered), and the `--auth` step wherever Spotify setup is described.
 
 ## Order of work
 

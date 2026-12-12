@@ -1,5 +1,5 @@
 // Shared UI helpers: inline-SVG icons (recoloured with currentColor) and the floating-window manager.
-import { toLayout, fromLayout, windowsDrawn } from "./layout-model.js";
+import { toLayout, fromLayout, sizeFor, windowsDrawn } from "./layout-model.js";
 import { parseLayouts } from "./display-model.js";
 import { currentDisplay, fromDisplays } from "./display.js";
 import { wheelScroll, edges, revealOffset } from "./tabstrip-model.js";
@@ -63,10 +63,13 @@ export function enableTabScroll(strip) {
   requestAnimationFrame(reveal);
 }
 
-/** A window can have a zoom of its own: its content scales (its --u is the global unit times that zoom), its frame does not. */
+/** A window can have a zoom of its own: its content scales (the body's --u is the global unit times that zoom), its frame does not: the title bar, the
+ *  buttons, the border and the grip keep the unit of the page, so they stay the size and in the place they are. */
 function applyZoom(el) {
+  const body = el.querySelector(":scope > .win-body");
+  if (!body) return;
   const z = getWidget(el.dataset.id);
-  if (z === 1) el.style.removeProperty("--u"); else el.style.setProperty("--u", `calc(var(--ug) * ${z})`);
+  if (z === 1) body.style.removeProperty("--u"); else body.style.setProperty("--u", `calc(var(--ug) * ${z})`);
 }
 /** The unit inside a window: the global one times its own zoom (what its minimum size is measured in). */
 const unitOf = (el) => unit() * getWidget(el.dataset.id);
@@ -132,16 +135,19 @@ export function saveUiState(key, value) {
 const ELASTIC = [
   { sel: ".mod-list, .rem-grid, .set-pages", w: 200, h: 72 },      // vertical lists and pages: a few rows, wide enough that their text does not break up
   { sel: ".av-vol", w: 30 },                                // an app's volume bar shrinks to a short bar
-  { sel: ".tabs-pill", w: 0 },                            // a row of tabs that scrolls sideways
+  { sel: ".tabs-pill:not(.fixed)", w: 0 },                            // a row of tabs that scrolls sideways
   { sel: ".t-screen, .cl-term", w: 350, h: 140 },        // terminals: 40 columns (~310 px) plus the screen's padding, and a few rows
-  { sel: ".cc-body", w: 300, h: 120 },
-  { sel: ".cc-side", w: 0 },                          // the Claude chat's activity panel: a column, a rail or a drawer by the window's size, so it never sets the minimum                   // the Claude chat's conversation: it scrolls, so a long one must not set the window's minimum
+  { sel: ".sb-scroll", w: 200, h: 120 },                  // the Spotify Browser's list: any number of rows, the minimum is the search, the tabs and a few rows
+  { sel: ".cc-body", w: 300, h: 120 },                // the Claude chat's conversation: it scrolls, so a long one must not set the window's minimum
+  { sel: ".cc-side", w: 0, h: 0 },                    // the Claude chat's activity panel (a column, a rail or a drawer by the window's size): never sets the minimum, in width or in HEIGHT (its steps, files and
+                                                      // session list stretch the window's row in the measurement: a long turn pinned the window at the screen's height)
+  { sel: ".cc-tabs", w: 0 },                          // the session tabs scroll sideways: with many sessions their minimum widths must not keep the window from narrowing to the strip layout
 ];
 // Controls that appear over the content on hover (the volume bar) are drawn absolutely, so they take no room by themselves; while measuring, each one
 // reserves the strip it covers on the right of its container (its own width, its distance from the edge, and OVERLAY_GAP design px between it and
 // the content), so at the smallest size the content stays clear of it. The strip's size comes from the overlay itself, not from a number.
 const OVERLAYS = [".fader"];
-const OVERLAY_GAP = 8;
+const OVERLAY_GAP = 14;
 const FIT_FLOOR = { w: 120, h: 80 };                       // design px: below this a window is only a title bar
 
 /** The smallest {w, h} in px at which `el` (an open window) shows its fixed content. Measures with the live DOM and restores it within the
@@ -173,7 +179,7 @@ export function fitMin(el, u = unitOf(el)) {
   };
   walk(el);
   touch(el, { width: "min-content", height: "auto", minWidth: "0", minHeight: "0" });
-  const out = { w: Math.max(Math.ceil(el.offsetWidth), FIT_FLOOR.w * u), h: Math.max(Math.ceil(el.offsetHeight), FIT_FLOOR.h * u) };
+  const out = { w: Math.max(Math.ceil(el.offsetWidth), FIT_FLOOR.w * unit()), h: Math.max(Math.ceil(el.offsetHeight), FIT_FLOOR.h * unit()) };      // the floor is the frame's: not scaled by the window's own zoom
   for (let i = saved.length - 1; i >= 0; i--) saved[i][0].style.cssText = saved[i][1];
   return out;
 }
@@ -182,6 +188,7 @@ export function fitMin(el, u = unitOf(el)) {
 function applyMin(el) {
   if (!el.isConnected || !windowsDrawn(document.documentElement.dataset.mode)) return null;
   const m = fitMin(el);
+  if (!widgetMode) { m.w = Math.min(m.w, innerWidth); m.h = Math.min(m.h, innerHeight); }      // a minimum taller than the screen would pin the window there for good
   el.style.minWidth = m.w + "px"; el.style.minHeight = m.h + "px";
   if (widgetMode) SHELL.minSelf(m.w, m.h);            // the floating window cannot be made smaller than its content needs
   return m;
@@ -193,7 +200,6 @@ export function openWindow(def, at) {
   if (open.has(def.id)) { focus(open.get(def.id).el); return open.get(def.id); }
   const u = baseUnit(), layout = widgetMode ? undefined : layoutOf(def.id);
   const el = h("div", { class: "win panel", "data-id": def.id });
-  applyZoom(el);
   // pinned (in the dashboard): the dimmed pin_off icon; unpinned (a window of its own): the bright pin icon, like the Qt widgets. Needs the shell.
   const pin = h("button", { class: "chrome-btn pin" + (widgetMode ? " on" : ""), hidden: !canFloat,
     title: widgetMode ? "Pin back into the dashboard" : "Unpin: a window of its own, on top of other apps", "aria-label": widgetMode ? "Pin" : "Unpin",
@@ -205,6 +211,7 @@ export function openWindow(def, at) {
   const body = h("div", { class: "win-body" });
   const grip = h("div", { class: "win-grip" });
   el.append(head, body, grip);
+  applyZoom(el);                                    // the body carries the window's own zoom
   document.getElementById("widgets").append(el);
 
   if (widgetMode) {
@@ -214,13 +221,14 @@ export function openWindow(def, at) {
     floatResize(grip);
   } else {
     const W = innerWidth, H = innerHeight;
-    const w = at ? at.width : layout ? layout.w * u : def.w * u, hh = at ? at.height : layout ? layout.h * u : def.h * u;
+    const sane = layout && !at ? sizeFor(layout, def, u, W, H) : null;      // a saved size bigger than the screen is replaced by the default
+    const w = at ? at.width : sane ? sane.w : def.w * u, hh = at ? at.height : sane ? sane.h : def.h * u;
     // a window never moved yet goes in the first free spot of a tidy row along the top (the Qt dashboard's arrangement)
     const spot = layout || at ? null : freeSpot(w, hh, u);
     const x = at ? at.x : layout ? layout.fx * W : spot.x, y = at ? at.y : layout ? layout.fy * H : spot.y;
     Object.assign(el.style, { width: Math.round(w) + "px", height: Math.round(hh) + "px", minWidth: FIT_FLOOR.w * u + "px", minHeight: FIT_FLOOR.h * u + "px" });
     place(el, x, y);
-    if (!layout) persist(def.id, el);               // every open window has a saved layout, the source of truth when the viewport changes
+    if (!layout || (sane && sane.fixed)) persist(def.id, el);               // every open window has a saved layout, the source of truth when the viewport changes
     if (at) persist(def.id, el);                    // a window pinned back saves where it now is
     drag(head, el, () => persist(def.id, el));
     resizeGrip(grip, el, () => persist(def.id, el));
@@ -258,6 +266,15 @@ export function closeWindow(id) {
 }
 export const isOpen = (id) => open.has(id);
 export const toggleWindow = (def) => (open.has(def.id) ? closeWindow(def.id) : openWindow(def));
+/** Opens or closes a window from a button inside another one (the media widget's playlists circle). In the dashboard that is an ordinary window; it
+ *  is a floating window of its own when it floats already, or when the button is in a floating window's page (where openWindow would fill that page). */
+export function toggleWindowAnywhere(def) {
+  if (canFloat && SHELL.floating().includes(def.id)) return SHELL.closeFloating(def.id);
+  if (widgetMode) { if (canFloat) SHELL.float(def.id, { width: Math.round(def.w * unit()), height: Math.round(def.h * unit()) }); return undefined; }
+  return toggleWindow(def);
+}
+/** Whether that window is on screen, pinned in the dashboard or floating. */
+export const shownAnywhere = (def) => open.has(def.id) || (canFloat && SHELL.floating().includes(def.id));
 
 function focus(el) { el.style.zIndex = ++zTop; }
 function place(el, x, y) {

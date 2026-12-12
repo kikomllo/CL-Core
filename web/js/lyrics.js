@@ -27,6 +27,7 @@ const root = document.getElementById("lyrics");
 const row = (cls) => Object.assign(document.createElement("div"), { className: "ly-row " + cls });
 const rCur = row("ly-cur");
 let nextRows = [], prevRows = [], S = getLyricsSettings();      // S: {before, after, size}; nextRows[k] shows line index+1+k, prevRows[k] line index-1-k
+let limitTop = -Infinity;      // px above the centre line (negative) beyond which a row is hidden: the visualizer's lower edge, the top of the space reserved for the lyrics
 let eff = S.size, bottom = REF_BOTTOM, shown = { before: S.before, after: S.after };      // what is really used: the font factor (the user's, shrunk when the gap to the pills is too small), the column's bottom edge (design px below the centre line) and the rows that fit
 const range = (n) => Array.from({ length: n }, (_, k) => k);
 /** The row's font size by its distance from the current line (the further, the smaller). */
@@ -105,7 +106,7 @@ const setRow = (el, t, top) => { el.textContent = wrap(t).join("\n"); el.style.t
 function refreshTexts() {
   const m = metricsAt(index);
   setRow(rCur, text(index), m.cur.top);
-  nextRows.forEach((r, k) => setRow(r, text(index + 1 + k), m.next[k].top));
+  nextRows.forEach((r, k) => { setRow(r, text(index + 1 + k), m.next[k].top); r.style.visibility = m.next[k].top < limitTop ? "hidden" : ""; });      // a line that wrapped into more rows than planned and would reach the visualizer is hidden
   prevRows.forEach((r, k) => setRow(r, text(index - 1 - k), m.prev[k].top));
 }
 /** Fits the column into the gap between the visualizer and the highest pill (see plan in lyrics-model.js). True when the font factor or the
@@ -115,7 +116,9 @@ function applyPlan() {
   const c = H - (Number.isFinite(bottomPx) ? bottomPx : 240 * u);                // the centre line's y (it is hidden, so it cannot be measured)
   let pillsTop = H;
   for (const el of document.querySelectorAll("#dock .pill, #dock .text-bar")) { const r = el.getBoundingClientRect(); if (r.height) pillsTop = Math.min(pillsTop, r.top); }
-  const p = plan(S, { visTop: (H / 2 + (VIS_BOTTOM[activeSkin()] || VIS_BOTTOM.jarvis) * u - c) / u, maxBottom: (pillsTop - PILL_PAD * u - c) / u });
+  const visTop = (H / 2 + (VIS_BOTTOM[activeSkin()] || VIS_BOTTOM.jarvis) * u - c) / u;
+  limitTop = visTop * u;
+  const p = plan(S, { visTop, maxBottom: (pillsTop - PILL_PAD * u - c) / u });
   const next = S.size * p.fit;
   if (next === eff && p.bottom === bottom && p.before === shown.before && p.after === shown.after) return false;
   eff = next; bottom = p.bottom; shown = { before: p.before, after: p.after }; wrapCache.clear();
@@ -170,7 +173,7 @@ function promote(target) {
     for (const it of above) {
       const f = it.entry ? lerp(sz(it.to) * 0.6, sz(it.to), e) : lerp(sz(it.from), sz(it.to), e);
       top -= lerp(gapAt(it.from, eff), gapAt(it.to, eff), e) * u + height(it.n, f, u);
-      Object.assign(it.el.style, { top: top + (it.entry ? ENTRY_OFFSET * u * (1 - e) : 0) + "px", color: skinCss(DIM), fontSize: px(f), fontWeight: DIM_W, opacity: it.entry ? e * opacityAt(it.to) : lerp(opacityAt(it.from), opacityAt(it.to), e) });
+      Object.assign(it.el.style, { top: top + (it.entry ? ENTRY_OFFSET * u * (1 - e) : 0) + "px", color: skinCss(DIM), fontSize: px(f), fontWeight: DIM_W, opacity: top < limitTop ? 0 : it.entry ? e * opacityAt(it.to) : lerp(opacityAt(it.from), opacityAt(it.to), e) });
     }
     top = downTop + height(down.n, fDown, u);
     for (const it of below) {

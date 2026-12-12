@@ -127,23 +127,38 @@ class TestPlan:
             p = call("plan", {"before": 5, "after": 5, "size": 1.6}, {"visTop": -h, "maxBottom": 50})
             assert p["bottom"] <= 50 + 1e-9
 
-    def test_too_small_a_gap_shrinks_then_drops_rows_but_keeps_context(self):
+    def test_too_small_a_gap_hides_the_outer_rows_and_keeps_the_font(self):
         s = {"before": 5, "after": 5, "size": 1}
         p = call("plan", s, {"visTop": -100, "maxBottom": 60})
-        assert p["fit"] <= 0.75 and 1 <= p["before"] < 5 and 1 <= p["after"] < 5
-        assert call("nominalHeight", {**p, "size": p["fit"]}) <= 160 + 1e-6
+        assert p["fit"] == 1 and p["before"] < 5 and p["after"] < 5
+        assert call("nominalHeight", {**p, "size": 1}) <= 160 + 1e-6
 
-    def test_the_font_shrinks_below_75_percent_before_the_last_context_row_goes(self):
-        """At 160 % in a short window one row each side still fits once the font is shrunk further, so they stay."""
-        p = call("plan", {"before": 4, "after": 4, "size": 1.6}, {"visTop": -20, "maxBottom": 62})
-        assert (p["before"], p["after"]) == (1, 1) and p["fit"] < 0.75
-
-    def test_a_moderately_small_gap_only_shrinks(self):
-        s = {"before": 3, "after": 3, "size": 1}
+    def test_the_rows_go_from_the_outside_in_one_side_then_the_other(self):
+        s = {"before": 4, "after": 4, "size": 1}
         need = call("nominalHeight", s)
-        p = call("plan", s, {"visTop": -(need * 0.9 - 40), "maxBottom": 40})
-        assert 0.75 < p["fit"] < 1 and (p["before"], p["after"]) == (3, 3)
+        p = call("plan", s, {"visTop": -(need * 0.7), "maxBottom": 40})
+        assert p["fit"] == 1 and abs(p["before"] - p["after"]) <= 1 and p["before"] + p["after"] < 8
+
+    def test_a_bigger_gap_brings_the_rows_back(self):
+        s = {"before": 4, "after": 4, "size": 1}
+        need = call("nominalHeight", s)
+        small = call("plan", s, {"visTop": -(need * 0.6), "maxBottom": 40})
+        large = call("plan", s, {"visTop": -(need * 1.2), "maxBottom": 40})
+        assert (large["before"], large["after"]) == (4, 4) and small["before"] + small["after"] < 8
+
+    def test_the_font_is_never_shrunk_while_a_row_can_still_be_hidden(self):
+        for h in range(40, 400, 20):
+            p = call("plan", {"before": 5, "after": 5, "size": 1.6}, {"visTop": -h, "maxBottom": 62})
+            if p["before"] + p["after"] > 0:
+                assert p["fit"] == 1, h
 
     def test_it_degrades_to_the_current_line_alone(self):
         p = call("plan", {"before": 5, "after": 5, "size": 1}, {"visTop": 0, "maxBottom": 10})
         assert (p["before"], p["after"]) == (0, 0) and p["fit"] == 0.45
+
+
+def test_a_row_that_reaches_the_visualizer_is_hidden_not_drawn_over_it():
+    js = open(os.path.join(ROOT, "web", "js", "lyrics.js"), encoding="utf-8").read()
+    assert "limitTop = visTop * u" in js
+    assert 'm.next[k].top < limitTop ? "hidden"' in js
+    assert "opacity: top < limitTop ? 0" in js          # the rows of the revolver too

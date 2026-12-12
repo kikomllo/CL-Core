@@ -1,6 +1,15 @@
 # Spotify: visual search of playlists and songs — plan
 
-Status: **plan only, nothing implemented.** Written 2026-11-18.
+Status: **plan only, nothing implemented; the UI shape was decided on 2026-12-01 (below).** Written 2026-11-18. The backend has its own plan: `spotify_backend_plan.md`.
+
+## Decisions (2026-12-01, after a clickable prototype of the drawer and the window)
+
+- **A window, not a drawer.** The Spotify Browser is a dashboard window (unpinnable, always on top like the others). A drawer in the media widget has about 400 px and pushes the player and its neighbours around; search, covers and drilling into a playlist need more room. The list is one component, so a quick-pick drawer for "My playlists" stays cheap to add later; do not build two surfaces first.
+- **The button** is a fourth circle in the media widget's row (next to Up Next, Lyrics, App Volume) with the playlist icon (lines plus a note), a small arrow badge saying it opens a window, and the on-dot while the window is open. Not the magnifier: most use is picking one of your own playlists, search is the second tab.
+- **Two tabs:** *My playlists* (instant local filter on the cached library) and *Search Spotify* (at least 2 characters, Songs and Playlists groups, pages of 10).
+- **Row behaviour (changed 2026-12-01 at the owner's request, the prototype had a click on a playlist playing it):** clicking a **playlist** opens it (its songs); only its **cover** and the **play button** on the right start it. A **song** starts on a click anywhere on it. On hover: play, add to queue (songs only), open (playlists). Opening a playlist you own lists its songs with "play from here" and add to queue; a playlist Spotify won't open shows "Spotify doesn't share this playlist's songs" and still offers Play and Shuffle.
+- **Order of work:** API spike first, then the backend (`spotify_backend_plan.md`), then the window with *My playlists* and play (no search endpoint needed yet), then search, drill-in and queue, covers last. **Liked Songs is out for now** (needs a re-login for a new scope).
+- **Prototype:** a design canvas (private, in the owner's Claude account): the drawer, three button placements, the window, a search state, a playlist you own and a playlist Spotify won't open. Made-up playlists and songs; the list component is shared by all boards.
 
 Goal: from the dashboard, find one of *your* playlists or any song by typing, see covers/titles, and play it, play it inside its playlist, or add it to the queue — without voice and without opening the Spotify app.
 
@@ -101,13 +110,13 @@ No new scope for phase 1–3 (read scopes already cover search, playlists and qu
 6. **Playlist drill-in** for owned/collab playlists (songs list, play-from-here with `offset`).
 7. **Optional**: Liked Songs tab (after `--auth`), voice entry ("search Spotify for ..." opens the widget prefilled), recent searches.
 
-Docs: `docs/context/ui.md` (the widget, delegate rules, art cache), `docs/context/cross-platform.md` (the new actions and topics, the owned-only limit, the page-of-10 cap).
+Docs: `docs/context/web-widgets.md` (the widgets), `docs/context/cross-platform.md` (the new actions and topics, the owned-only limit, the page-of-10 cap).
 
-## Open questions for you
+## Open questions
 
-- New **widget** as recommended, or a drawer inside the media widget?
-- Is searching the **whole Spotify catalogue** wanted, or only your own playlists (then phase 2 shrinks a lot: no search endpoint, no paging)?
-- Should clicking a song **play it right away** (like the Up Next rows) or show Play / Add-to-queue buttons first?
-- Do you want **Liked Songs** (needs the re-login step)?
+- ~~New widget or a drawer?~~ **Decided: a window** (see Decisions).
+- ~~Liked Songs?~~ **Decided: not now.**
+- Searching the **whole Spotify catalogue**: the prototype includes it (second tab); the backend plan keeps it as a later phase, after *My playlists* works.
+- ~~Clicking a row plays it right away?~~ **Decided: a song yes; a playlist opens, and plays from its cover or its play button.**
 
 Sources: [February 2026 migration guide](https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide), [Search for Item](https://developer.spotify.com/documentation/web-api/reference/search), [Update Playlist Items](https://developer.spotify.com/documentation/web-api/reference/reorder-or-replace-playlists-items).

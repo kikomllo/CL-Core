@@ -2010,3 +2010,72 @@ class TestRewindAndPreviousSong:
         seek = mocker.patch.object(spotify_manager.sp, "seek_track")
         assert spotify_manager.execute_command("rewind") == (True, "Restarting the song.")
         seek.assert_called_once_with(0, device_id="dev")
+
+
+class TestTransferPlaybackHere:
+    """"Switch music to this device": Spotify Connect transfer to this computer's own client."""
+
+    def _devices(self, spotify_manager, mocker, devices):
+        mocker.patch("clSpotify.socket.gethostname", return_value="DESKTOP-JARVIS")
+        mocker.patch.object(spotify_manager.sp, "devices", return_value={"devices": devices})
+
+    def test_moves_playback_to_the_device_named_after_this_host_keeping_play_state(self, spotify_manager, mocker):
+        self._devices(spotify_manager, mocker, [
+            {"id": "phone", "name": "Pixel", "type": "Smartphone", "is_active": True},
+            {"id": "pc", "name": "desktop-jarvis", "type": "Computer", "is_active": False},
+        ])
+        mocker.patch.object(spotify_manager, "_get_current_playback", return_value={"is_playing": True})
+        transfer = mocker.patch.object(spotify_manager.sp, "transfer_playback")
+
+        assert spotify_manager.execute_command("transfer_here") == (True, "Music moved to this device.")
+
+        transfer.assert_called_once_with(device_id="pc", force_play=True)
+
+    def test_a_paused_session_stays_paused(self, spotify_manager, mocker):
+        self._devices(spotify_manager, mocker, [{"id": "pc", "name": "DESKTOP-JARVIS", "type": "Computer", "is_active": False}])
+        mocker.patch.object(spotify_manager, "_get_current_playback", return_value={"is_playing": False})
+        transfer = mocker.patch.object(spotify_manager.sp, "transfer_playback")
+        spotify_manager.execute_command("transfer_here")
+        transfer.assert_called_once_with(device_id="pc", force_play=False)
+
+    def test_already_here_does_nothing(self, spotify_manager, mocker):
+        self._devices(spotify_manager, mocker, [{"id": "pc", "name": "DESKTOP-JARVIS", "type": "Computer", "is_active": True}])
+        transfer = mocker.patch.object(spotify_manager.sp, "transfer_playback")
+        assert spotify_manager.execute_command("transfer_here") == (True, "Music is already playing on this device.")
+        transfer.assert_not_called()
+
+    def test_a_single_computer_device_is_used_when_no_name_matches(self, spotify_manager, mocker):
+        self._devices(spotify_manager, mocker, [
+            {"id": "phone", "name": "Pixel", "type": "Smartphone", "is_active": True},
+            {"id": "pc", "name": "Jonny's PC", "type": "Computer", "is_active": False},
+        ])
+        mocker.patch.object(spotify_manager, "_get_current_playback", return_value=None)
+        transfer = mocker.patch.object(spotify_manager.sp, "transfer_playback")
+        assert spotify_manager.execute_command("transfer_here")[0] is True
+        assert transfer.call_args.kwargs["device_id"] == "pc"
+
+    def test_two_unmatched_computers_are_not_guessed_between(self, spotify_manager, mocker):
+        self._devices(spotify_manager, mocker, [
+            {"id": "a", "name": "Laptop", "type": "Computer", "is_active": False},
+            {"id": "b", "name": "Work PC", "type": "Computer", "is_active": False},
+        ])
+        mocker.patch.object(spotify_manager, "_launch_spotify_app", return_value=False)
+        transfer = mocker.patch.object(spotify_manager.sp, "transfer_playback")
+        assert spotify_manager.execute_command("transfer_here") == (False, "I can't find Spotify on this computer.")
+        transfer.assert_not_called()
+
+    def test_launches_the_client_when_it_is_not_running(self, spotify_manager, mocker):
+        mocker.patch("clSpotify.socket.gethostname", return_value="DESKTOP-JARVIS")
+        mocker.patch("clSpotify.time.sleep")
+        mocker.patch.object(spotify_manager.sp, "devices", side_effect=[
+            {"devices": []},
+            {"devices": [{"id": "pc", "name": "DESKTOP-JARVIS", "type": "Computer", "is_active": False}]},
+        ])
+        launch = mocker.patch.object(spotify_manager, "_launch_spotify_app", return_value=True)
+        mocker.patch.object(spotify_manager, "_get_current_playback", return_value={"is_playing": True})
+        transfer = mocker.patch.object(spotify_manager.sp, "transfer_playback")
+
+        assert spotify_manager.execute_command("transfer_here")[0] is True
+
+        launch.assert_called_once()
+        transfer.assert_called_once_with(device_id="pc", force_play=True)

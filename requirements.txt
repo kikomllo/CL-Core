@@ -48,7 +48,7 @@ pathvalidate==3.3.1
 pyaec==1.0.1
 # Local speech (src/clTTS.py, src/utils/clTTSEngines.py): Piper, ~300MB while speaking, no PyTorch
 piper-tts==1.8.0
-# Main voice (settings.tts_engine "kokoro"): ONNX only, ~400MB while loaded; model files download on first use. Needs onnxruntime>=1.31 (1.26 was 3.5x slower)
+# Main voice (settings.tts_engine "kokoro"): ONNX only, ~300MB peak while speaking (~140MB after the idle unload); model files download on first use. Needs onnxruntime>=1.31 (1.26 was 3.5x slower)
 kokoro-onnx==0.6.1
 espeakng-loader==0.2.4
 phonemizer==3.4.0

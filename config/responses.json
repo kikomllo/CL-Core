@@ -53,6 +53,9 @@
       "rewind": [
         "Restarting the track."
       ],
+      "transfer_here": [
+        "Moving the music to this device."
+      ],
       "volume": [
         "Adjusting audio to {volume} percent."
       ],

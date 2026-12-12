@@ -287,6 +287,27 @@
       "action": "rewind"
     }
   },
+  "spotify_transfer_here": {
+    "priority_words": [
+      "switch",
+      "move",
+      "transfer"
+    ],
+    "templates": [
+      "switch music to this device",
+      "switch the music to this device",
+      "switch spotify to this device",
+      "move music to this device",
+      "move the music to this computer",
+      "transfer playback to this device",
+      "play music on this computer",
+      "play spotify on this device"
+    ],
+    "action_id": "spotify.control",
+    "action_args": {
+      "action": "transfer_here"
+    }
+  },
   "spotify_volume": {
     "priority_words": [
       "volume"

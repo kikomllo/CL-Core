@@ -270,6 +270,12 @@ class TestWorkbenchWiring:
         ui = read("web", "js", "ui.js")
         assert '".cc-side"' in ui and '".cc-body"' in ui
 
+    def test_the_panel_is_elastic_in_height_too_and_the_tabs_in_width(self):
+        # measured only in width, the panel's steps / files / session list set the window's row height: a long turn pinned the window at the screen's height
+        ui = read("web", "js", "ui.js")
+        assert re.search(r'sel: "\.cc-side", w: 0, h: 0', ui)
+        assert re.search(r'sel: "\.cc-tabs", w: 0', ui)      # many session tabs must not stop the window narrowing to the strip layout
+
 
 class TestSessionsLogic:
     def test_a_tab_says_what_the_session_needs(self):
@@ -374,3 +380,12 @@ class TestSelectable:
     def test_the_conversation_can_be_selected_and_copied_though_the_page_cannot(self):
         css = read("web", "css", "27-claude-chat.css")
         assert ".cc-scroll { user-select: text;" in css and ".cc-scroll button" in css and "user-select: none" in read("web", "css", "02-base.css")
+
+
+def test_scrolling_up_stops_the_conversation_following_the_answer():
+    """The stream scrolled to the bottom every frame, which cancelled a small or smooth scroll up, so a reader could not leave the end."""
+    import os
+    js = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "js", "claude-chat.js"), encoding="utf-8").read()
+    assert 'scroll.addEventListener("wheel", (e) => { if (e.deltaY < 0) leave(); }' in js
+    assert "const up = scroll.scrollTop < lastTop - 1" in js and "s.stick = up ? false" in js
+    assert "nearBottom(s, 24)" in js          # following again needs the bottom, not just anywhere near it

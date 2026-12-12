@@ -185,7 +185,15 @@
         "mode": {"type": "string"},
         "position_ms": {"type": "integer"},
         "uri": {"type": "string"},
-        "queue_index": {"type": "integer"}
+        "queue_index": {"type": "integer"},
+        "query": {"type": "string"},
+        "kinds": {"type": "string"},
+        "offset": {"type": "integer"},
+        "request_id": {"type": "string"},
+        "playlist_id": {"type": "string"},
+        "context_uri": {"type": "string"},
+        "offset_uri": {"type": "string"},
+        "force": {"type": "boolean"}
       }
     }
   },

@@ -14,7 +14,9 @@ export const todoWindow = {
     const list = h("div", { class: "mod-list" });
     const foot = h("div", { class: "mod-foot" });
     const newList = h("button", { class: "round sm", title: "New list", "aria-label": "New list", onclick: () => promptList() }, icon("add.svg", { size: 14 }));
-    body.append(h("div", { class: "mod" }, h("div", { class: "mod-head" }, h("div", { class: "mod-title" }, "To-Do", open), newList), tabs, list, foot));
+    // always in reach: a long list pushes the "Add task" row off the end, so the header has its own button, and its input opens at the TOP of the list
+    const newTask = h("button", { class: "btn mod-newtask", title: "New task", "aria-label": "New task", onclick: () => { adding = "top"; render(); list.scrollTop = 0; } }, "+ Task");
+    body.append(h("div", { class: "mod" }, h("div", { class: "mod-head" }, h("div", { class: "mod-title" }, "To-Do", open), h("div", { class: "mod-actions" }, newTask, newList)), tabs, list, foot));
 
     const names = () => [...new Set(todos.map(t => t.list_name || "My To-Do List"))];
     function promptList() {
@@ -45,6 +47,7 @@ export const todoWindow = {
         return r;
       });
       let add;
+      const top = adding === "top";                    // opened from the header: the input is the first row, where the eye already is
       if (adding) {
         const input = h("input", { class: "mod-input", placeholder: "New task…" });
         const submit = () => { const v = input.value.trim(); adding = false; if (v) { bridge.act("todo.create", { task: v, list_name: current, silent: true }); extra.delete(current); } render(); };
@@ -53,7 +56,8 @@ export const todoWindow = {
         add = h("div", { class: "todo-row add" }, h("span", { class: "plus" }, "+"), input);
         queueMicrotask(() => input.focus());
       } else add = h("button", { class: "todo-row add", onclick: () => { adding = true; render(); } }, h("span", { class: "plus" }, "+"), "Add task");
-      list.replaceChildren(...rows, add);
+      list.replaceChildren(...(top ? [add, ...rows] : [...rows, add]));
+      if (adding && !top) list.scrollTop = list.scrollHeight;                // the bottom input is in view too
       const doneCount = mine.filter(t => t.completed).length;
       foot.replaceChildren(h("span", {}, `${doneCount} completed`),
         h("span", {}, doneCount ? "Right-click a completed task to delete" : ""),

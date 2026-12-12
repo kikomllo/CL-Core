@@ -1,6 +1,7 @@
 """The desktop shell's pure window logic (shell/geometry.js), run under node."""
 import json
 import os
+import re
 import shutil
 import subprocess
 
@@ -67,7 +68,27 @@ class TestStartMode:
 
     def test_normalize_keeps_a_good_state_and_drops_a_bad_display_id(self):
         r = run('console.log(JSON.stringify([g.normalizeState({mode:"fullscreen", displayId: 7}), g.normalizeState({mode:"overlay", displayId:"x"})]))')
-        assert r == [{"mode": "fullscreen", "displayId": 7, "floating": {}}, {"mode": "overlay", "displayId": None, "floating": {}}]
+        assert r == [{"mode": "fullscreen", "displayId": 7, "displayKey": None, "floating": {}}, {"mode": "overlay", "displayId": None, "displayKey": None, "floating": {}}]
+
+    def test_normalize_keeps_a_usable_display_key_only(self):
+        r = run('console.log(JSON.stringify([g.normalizeState({displayKey:"syncmaster-portrait"}).displayKey, g.normalizeState({displayKey:"a b/c"}).displayKey, g.normalizeState({displayKey:7}).displayKey]))')
+        assert r == ["syncmaster-portrait", None, None]
+
+
+class TestDisplayKey:
+    """Electron's display id changes for the same monitor (a reconnect, a restart), so the page's per-monitor layouts are keyed by name and orientation."""
+
+    def test_the_key_is_the_name_and_orientation_not_the_id(self):
+        r = run('const b = (w, h) => ({x:0,y:0,width:w,height:h});\n'
+                'console.log(JSON.stringify([g.displayKey({id:1, label:"SyncMaster", bounds:b(1080,1920)}), g.displayKey({id:99, label:"SyncMaster", bounds:b(1080,1920)}), g.displayKey({id:3, label:"27B1", bounds:b(1920,1080)})]))')
+        assert r == ["syncmaster-portrait", "syncmaster-portrait", "27b1-landscape"]
+
+    def test_a_display_without_a_name_falls_back_to_its_id(self):
+        assert run('console.log(JSON.stringify(g.displayKey({id:42, label:"", bounds:{width:1,height:1}})))') == "42"
+
+    def test_the_key_is_always_one_the_page_accepts(self):
+        key = run('console.log(JSON.stringify(g.displayKey({id:1, label:"Dell U2415 (HDMI) / \\u00e9\\u00e8 ".repeat(5), bounds:{width:1920,height:1080}})))')
+        assert re.fullmatch(r"[\w-]{1,64}", key)
 
 
 class TestPickDisplay:

@@ -14,5 +14,13 @@ export function fromLayout(layout, u, W, H) {
   return { x: clamp(layout.fx * W, W - w), y: clamp(layout.fy * H, H - h), w, h };
 }
 
+/** The size in px a window opens at: its saved size, but an axis saved larger than the viewport (a stuck window whose grip is off screen) goes back to
+ *  `def` ({w, h} in design px), itself kept inside the viewport. `fixed` says whether anything had to be replaced. */
+export function sizeFor(layout, def, u, W, H) {
+  const pick = (saved, dflt, hi) => (saved * u > hi ? { v: Math.min(dflt * u, hi), fixed: true } : { v: saved * u, fixed: false });
+  const w = pick(layout.w, def.w, W), h = pick(layout.h, def.h, H);
+  return { w: w.v, h: h.v, fixed: w.fixed || h.fixed };
+}
+
 /** Whether the windows are drawn at all: not in the desktop shell's overlay mode, where only the orb is. */
 export const windowsDrawn = (mode) => mode !== "overlay";

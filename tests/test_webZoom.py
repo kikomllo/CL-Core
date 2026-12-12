@@ -109,12 +109,18 @@ class TestPerWindowZoom:
 
 def test_a_window_zoom_is_a_unit_of_its_own_and_never_changes_its_frame():
     ui, zoom = _read("web", "js", "ui.js"), _read("web", "js", "zoom.js")
-    assert "el.style.setProperty(\"--u\", `calc(var(--ug) * ${z})`)" in ui          # content only: the frame's px size is untouched
+    assert "body.style.setProperty(\"--u\", `calc(var(--ug) * ${z})`)" in ui          # content only: the frame's px size is untouched
     assert "export function fitMin(el, u = unitOf(el))" in ui                        # what must fit is measured in the window's own unit
     assert "const unitOf = (el) => unit() * getWidget(el.dataset.id);" in ui
     assert "toLayout(r, baseUnit()," in ui, "saved frames are made of the unit without any zoom, so no zoom ever reaches the layout"
     assert "--ug: 1px;" in web_css(), "calc(var(--ug) * z) must never be invalid"
     assert 'addEventListener("jarvis-widget-zoom"' in ui and '"jarvis-widget-zoom"' in zoom
+
+
+def test_a_window_zoom_is_set_on_its_body_so_the_title_bar_and_frame_keep_their_size():
+    ui = _read("web", "js", "ui.js")
+    assert 'el.querySelector(":scope > .win-body")' in ui and 'body.style.setProperty("--u"' in ui
+    assert 'el.style.setProperty("--u"' not in ui, "the unit override on the frame element would scale the title bar, the buttons and the grip"
 
 
 def test_ctrl_wheel_over_a_window_is_its_zoom_and_with_alt_the_whole_uis():

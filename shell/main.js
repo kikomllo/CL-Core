@@ -22,16 +22,19 @@ app.commandLine.appendSwitch("js-flags", "--max-old-space-size=384");
 app.commandLine.appendSwitch("disable-features", "SpareRendererForSitePerProcess,Translate,MediaRouter");
 Menu.setApplicationMenu(null);
 
-let win = null, mode = "overlay", displayId = null, loaded = false;
+let win = null, mode = "overlay", displayId = null, displayKey = null, loaded = false;
 let placedFullscreen = false;    // the dashboard has been placed on a monitor in this process: only a later switch follows the pointer (geo.pointerFor)
 let overlayShown = false;        // the page says whether the orb has anything to show; until it does the overlay window stays hidden
+
+/** The id of the connected display with this key (null: none). */
+const idForKey = (key) => { const d = screen.getAllDisplays().find((x) => geo.displayKey(x) === key); return d ? d.id : null; };
 
 function readState() {
   try { return geo.normalizeState(JSON.parse(fs.readFileSync(STATE_FILE, "utf8"))); } catch { return geo.normalizeState(null); }
 }
 function saveState() {
   if (TEST) return;
-  try { fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true }); fs.writeFileSync(STATE_FILE, JSON.stringify({ mode, displayId, floating: floatingState() })); } catch (e) { console.log("[SHELL] could not save state:", e.message); }
+  try { fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true }); fs.writeFileSync(STATE_FILE, JSON.stringify({ mode, displayId, displayKey, floating: floatingState() })); } catch (e) { console.log("[SHELL] could not save state:", e.message); }
 }
 
 function createWindow() {
@@ -80,13 +83,14 @@ async function setMode(next, initial = false, refit = false) {
     if (seq !== switchSeq || win.isDestroyed()) return;           // a newer switch took over
   }
   const displays = screen.getAllDisplays().map((d) => ({ id: d.id, bounds: d.bounds }));
+  if (displayKey) displayId = idForKey(displayKey) ?? displayId;       // the id can change under a running shell: follow the monitor by its key
   // a start goes back to the monitor the dashboard was on (the primary one if that is gone); a later switch opens where the pointer is
   const picked = geo.pickDisplay(next, displays, screen.getPrimaryDisplay().id, displayId, geo.pointerFor(next, { initial, refit, placed: placedFullscreen }, next === "fullscreen" ? screen.getCursorScreenPoint() : null));
   const d = screen.getAllDisplays().find((x) => x.id === picked.id) || screen.getPrimaryDisplay();
   mode = next;
   if (next === "fullscreen") {
-    displayId = d.id; placedFullscreen = true;
-    win.webContents.send("shell:display", String(d.id), String(screen.getPrimaryDisplay().id));      // before the resize: the page keeps layouts and zooms per monitor and must lay out from this one's
+    displayId = d.id; displayKey = geo.displayKey(d); placedFullscreen = true;
+    win.webContents.send("shell:display", displayKey, geo.displayKey(screen.getPrimaryDisplay()));      // before the resize: the page keeps layouts and zooms per monitor and must lay out from this one's
   }
   const bounds = next === "overlay" ? geo.overlayBounds(d.bounds, d.workArea) : d.bounds;
   win.setBounds(bounds);
@@ -231,7 +235,7 @@ async function runTest() {
 ipcMain.on("shell:get-mode", (e) => { e.returnValue = win && e.sender === win.webContents ? mode : "widget"; });
 ipcMain.on("shell:get-display", (e) => {      // {id, primary} of the monitor the dashboard is on; null: unknown, or that monitor is gone
   const known = win && e.sender === win.webContents && screen.getAllDisplays().some((d) => d.id === displayId);
-  e.returnValue = known ? { id: String(displayId), primary: String(screen.getPrimaryDisplay().id) } : null;
+  e.returnValue = known ? { id: geo.displayKey(screen.getAllDisplays().find((d) => d.id === displayId)), primary: geo.displayKey(screen.getPrimaryDisplay()) } : null;
 });
 ipcMain.on("shell:get-reboot", (e) => { e.returnValue = process.env.JARVIS_REBOOT === "1"; });
 ipcMain.on("shell:set-mode", (_e, next) => setMode(next));
@@ -252,7 +256,8 @@ async function acquireLock() {
 Promise.all([app.whenReady(), acquireLock()]).then(([, locked]) => {
   if (!locked) { console.log("[SHELL] another shell is already running"); return app.quit(); }
   const saved = readState();
-  displayId = saved.displayId;
+  displayId = saved.displayId; displayKey = saved.displayKey;
+  if (displayKey) displayId = idForKey(displayKey) ?? displayId;
   mode = TEST ? (process.env.JARVIS_SHELL_MODE === "fullscreen" ? "fullscreen" : "overlay") : geo.startMode(saved);
   createWindow();
   if (!TEST) for (const [id, b] of Object.entries(saved.floating)) openFloat(id, b);      // the floating windows come back as the last session left them, on a cold start too
