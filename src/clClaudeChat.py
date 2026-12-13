@@ -7,6 +7,8 @@ turns them into a list of items (messages, tool calls, permission requests), and
         attach                              a window opened: it is sent every session (and the selected one is started if it is not running)
         new {nonce?}                        a new, empty session (the `sessions` op that announces it carries the nonce back)
         select {sid} / close {sid} / rename {sid, title}
+        reopen {cli_session, nonce?}        a closed conversation comes back as a new tab (its history is read from the CLI's transcript, and it resumes)
+        files {query, nonce}                the project files matching what was typed after an "@" (answered with a `files` op carrying the nonce)
         send {text, images?}                a message ([{"media_type","data"}] images, base64); "/clear" and "/new" start that session over
         interrupt                           stop the turn (Esc)
         permission {request_id, allow, always?}   the answer to a tool permission request
@@ -14,7 +16,7 @@ turns them into a list of items (messages, tool calls, permission requests), and
         set_speak {mode}                    this session's Voice setting: "auto" (default): a question asked by voice is answered aloud, a typed one is not; "all": typed too
   jarvis/claude/chat/out  {"ops": [...]}, the ops of a session carry its "sid":
         {"op":"reset","sid","items","status"} (a replay) | {"op":"upsert","sid","item"} | {"op":"status","sid","status"}
-        {"op":"sessions","list":[{"id","title"}],"selected"?,"created"?,"nonce"?,"closed"?} | {"op":"info","info"} | {"op":"limits","limits"}   (a session's status holds its model, permission mode and voice setting)
+        {"op":"sessions","list":[{"id","title"}],"recent":[{"id","title"}],"selected"?,"created"?,"nonce"?,"closed"?} | {"op":"files","nonce","list"} | {"op":"info","info"} | {"op":"limits","limits"}   (a session's status holds its model, permission mode and voice setting)
   jarvis/claude/question  {"text": ...}  a question asked by voice (the daemon's "ask claude ..."): answered in the selected session, shown in the window
   jarvis/sys/speak        the end of a turn: a summary, read aloud (utils/clClaudeSpeech.py)
   jarvis/claude/chat/online {"online": bool} (retained, with a last will): tells the daemon whether this service can take voice questions (it asks the supervisor to start it when it cannot)
@@ -36,6 +38,7 @@ from utils.clChatSession import ChatSession
 from utils.clChatLimits import from_event as limits_from_event, from_error as limits_from_error, merge as merge_limits
 from utils.clChatHistory import load as load_history, find_transcript
 from utils.clChatTranscript import ChatTranscript
+from utils.clChatFiles import FileIndex
 from utils.clClaudeSpeech import summary_payload
 
 TOPIC_IN, TOPIC_OUT = "jarvis/claude/chat/in", "jarvis/claude/chat/out"
@@ -47,6 +50,7 @@ FLUSH_S = 0.03                       # streamed text arrives in tiny pieces: a b
 MODES = ("default", "acceptEdits", "plan", "bypassPermissions")
 DEFAULT_TITLE = "New session"
 TITLE_CHARS = 26
+MAX_CLOSED = 15                      # closed conversations that can be reopened (the CLI keeps their transcripts anyway)
 CHAT_PROMPT = (
     "This session is shown in a chat window with a speaker. Do NOT run the speak/TTS command from the project's standing instruction. Write your answer "
     "normally for the screen, and end every final answer with ONE last line of the form `[say] <one plain sentence, at most 20 words, saying what you did "
@@ -111,6 +115,8 @@ class ClaudeChatService:
         self.limits: Dict[str, Any] = {}          # the account's usage windows (5 hours, week) as the CLI last said: {window: {utilization, resetsAt, status}}
         self._defaults: Dict[str, Optional[str]] = {"model": None, "mode": None, "speak": "auto"}      # what a new session starts with: the last choice made anywhere
         self._info_asked = False
+        self.closed: List[Dict[str, Any]] = []     # newest first: {title, cli_session, model, mode, speak} of the tabs closed after they had a conversation
+        self._files = FileIndex(ROOT)
         self._next = 1
         self._pending: List[Dict[str, Any]] = []
         self._timer: Optional[threading.Timer] = None
@@ -121,7 +127,7 @@ class ClaudeChatService:
 
     @staticmethod
     def _default_factory(on_event, on_exit, **options):
-        return ChatSession(on_event, on_exit, cwd=ROOT, config_dir=CONFIG_DIR, extra_args=write_session_files(CONFIG_DIR), **options)
+        return ChatSession(on_event, on_exit, cwd=ROOT, config_dir=CONFIG_DIR, extra_args=write_session_files(CONFIG_DIR), background_start=True, **options)
 
     @property
     def transcript(self) -> ChatTranscript:
@@ -152,7 +158,7 @@ class ClaudeChatService:
         if not self._state_path:
             return
         with self._lock:
-            data = {"next": self._next, "selected": self.selected, "limits": self.limits,
+            data = {"next": self._next, "selected": self.selected, "limits": self.limits, "closed": self.closed,
                     "sessions": [{"id": k.sid, "title": k.title, "cli_session": k.cli_session, "model": k.model or k.transcript.status.get("model"), "mode": k.mode or k.transcript.status.get("mode"), "speak": k.speak}
                                  for k in (self.convs[s] for s in self.order)]}
         try:
@@ -175,6 +181,7 @@ class ClaudeChatService:
         except (OSError, ValueError, AttributeError):
             return False
         self.limits = data.get("limits") if isinstance(data.get("limits"), dict) else {}
+        self.closed = [c for c in data.get("closed", []) if isinstance(c, dict) and c.get("cli_session")][:MAX_CLOSED] if isinstance(data.get("closed"), list) else []
         for entry in saved:
             conv = self._create(str(entry.get("title") or DEFAULT_TITLE), sid=str(entry["id"]))
             transcript = load_history(self._config_dir, entry.get("cli_session"))
@@ -193,7 +200,8 @@ class ClaudeChatService:
         return self.convs.get(sid or "") or self.convs.get(self.selected or "") or self.convs[self.order[0]]
 
     def _sessions_op(self, **extra) -> Dict[str, Any]:
-        return {"op": "sessions", "list": [{"id": s, "title": self.convs[s].title} for s in self.order], **extra}
+        return {"op": "sessions", "list": [{"id": s, "title": self.convs[s].title} for s in self.order],
+                "recent": [{"id": c["cli_session"], "title": c.get("title") or DEFAULT_TITLE} for c in self.closed], **extra}
 
     def _tag(self, conv: Conversation, ops: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         return [{**op, "sid": conv.sid} for op in ops]
@@ -375,6 +383,10 @@ class ClaudeChatService:
     def _do_close(self, msg, conv) -> None:
         self._stop(conv)
         with self._lock:
+            if conv.cli_session:                                   # a conversation that happened can be reopened from the window's "recent" list
+                self.closed = [{"title": conv.title, "cli_session": conv.cli_session, "model": conv.model or conv.transcript.status.get("model"),
+                                "mode": conv.mode or conv.transcript.status.get("mode"), "speak": conv.speak}] \
+                    + [c for c in self.closed if c["cli_session"] != conv.cli_session][:MAX_CLOSED - 1]
             del self.convs[conv.sid]
             self.order.remove(conv.sid)
             if self.selected == conv.sid:
@@ -384,6 +396,26 @@ class ClaudeChatService:
             self._queue(fresh, [{"op": "reset", "items": [], "status": dict(fresh.transcript.status)}])
         self._queue(None, [self._sessions_op(closed=conv.sid)])
         self._save()
+
+    def _do_reopen(self, msg, conv) -> None:
+        entry = next((c for c in self.closed if c["cli_session"] == msg.get("cli_session")), None)
+        if entry is None:
+            return
+        new = self._create(entry.get("title") or DEFAULT_TITLE)
+        transcript = load_history(self._config_dir, entry["cli_session"])
+        if transcript is not None:                                 # (a transcript the CLI no longer has: an empty tab that starts over)
+            new.transcript, new.cli_session = transcript, entry["cli_session"]
+        new.model, new.mode = entry.get("model") or new.model, entry.get("mode") or new.mode
+        new.speak = entry.get("speak") if entry.get("speak") in ("auto", "all") else new.speak
+        self._show_settings(new)
+        self.closed = [c for c in self.closed if c is not entry]
+        self._queue(new, [self._replay(new)])
+        self._queue(None, [self._sessions_op(created=new.sid, nonce=msg.get("nonce"))])
+        self._save()
+
+    def _do_files(self, msg, conv) -> None:
+        found = self._files.find(str(msg.get("query", ""))[:200])
+        self._queue(None, [{"op": "files", "nonce": msg.get("nonce"), "list": found}])
 
     def _do_send(self, msg, conv) -> None:
         text = str(msg.get("text", "")).strip()

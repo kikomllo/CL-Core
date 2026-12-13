@@ -267,6 +267,74 @@ class TestSession:
             s.send_user("hi")
 
 
+class TestBackgroundStart:
+    """Creating the claude process takes 2-3.5 s on Windows (the 300 MB exe is scanned at every launch): it must not hold up the caller."""
+
+    def slow_spawn(self, proc, gate, started):
+        def spawn(args, cwd, env):
+            started.set()
+            assert gate.wait(5)
+            return proc
+        return spawn
+
+    def make(self, proc=None, **kw):
+        gate, started, exits = threading.Event(), threading.Event(), []
+        proc = proc or FakeProc()
+        s = ChatSession(lambda e: None, exits.append, cwd=".", config_dir="c", spawn=self.slow_spawn(proc, gate, started), binary="claude", background_start=True, **kw)
+        return s, proc, gate, started, exits
+
+    def test_start_returns_at_once_and_what_was_sent_meanwhile_goes_out_in_order(self):
+        s, proc, gate, started, _ = self.make()
+        t = time.time()
+        s.start()
+        assert time.time() - t < 1 and s.alive                      # not blocked by the slow spawn, and already counted as running
+        assert started.wait(2)
+        rid = s.control("initialize")
+        s.send_user("hello")
+        assert proc.stdin.getvalue() == ""                          # nothing could be written yet
+        gate.set()
+        deadline = time.time() + 3
+        while len(proc.stdin.getvalue().splitlines()) < 2 and time.time() < deadline:
+            time.sleep(0.01)
+        lines = [json.loads(l) for l in proc.stdin.getvalue().splitlines()]
+        assert lines[0]["request_id"] == rid and lines[1]["message"]["content"][-1]["text"] == "hello"
+        s.send_user("later")                                        # and afterwards it is written directly
+        assert json.loads(proc.stdin.getvalue().splitlines()[-1])["message"]["content"][-1]["text"] == "later"
+
+    def test_a_second_start_while_launching_does_not_create_another_process(self):
+        calls = []
+        gate = threading.Event()
+
+        def spawn(a, c, e):
+            calls.append(1)
+            gate.wait(5)
+            return FakeProc()
+        s = ChatSession(lambda e: None, lambda c: None, cwd=".", config_dir="c", spawn=spawn, binary="claude", background_start=True)
+        s.start(); s.start()
+        gate.set()
+        time.sleep(0.2)
+        assert len(calls) == 1
+
+    def test_a_stop_while_launching_ends_the_process_once_it_exists(self):
+        proc = FakeProc()
+        s, proc, gate, started, exits = self.make(proc)
+        s.start()
+        assert started.wait(2)
+        s.stop()
+        gate.set()
+        time.sleep(0.2)
+        assert proc.returncode == 0 and exits == [] and not s.alive
+
+    def test_a_spawn_that_fails_is_reported_as_an_exit(self):
+        exits, done = [], threading.Event()
+
+        def spawn(a, c, e):
+            raise OSError("blocked")
+        s = ChatSession(lambda e: None, lambda c: (exits.append(c), done.set()), cwd=".", config_dir="c", spawn=spawn, binary="claude", background_start=True)
+        s.start()
+        assert done.wait(2) and exits == [None] and not s.alive
+
+
 class TestVoice:
     """A question asked by voice is answered here, shown in the window, and always answered aloud; a typed message only when the Voice chip says all."""
 
@@ -376,7 +444,7 @@ class TestSessions:
         sid = new(svc, "mine")
         ops = [o for m in svc.sent for o in m[1]["ops"]]
         assert sid == "s2" and svc.order == ["s1", "s2"]
-        assert {"op": "sessions", "list": [{"id": "s1", "title": "New session"}, {"id": "s2", "title": "New session"}], "created": "s2", "nonce": "mine"} in ops
+        assert {"op": "sessions", "list": [{"id": "s1", "title": "New session"}, {"id": "s2", "title": "New session"}], "recent": [], "created": "s2", "nonce": "mine"} in ops
         assert any(o["op"] == "reset" and o["sid"] == "s2" and o["items"] == [] for o in ops)
         assert svc.sessions == []                                          # no process until something is said in it
 
@@ -673,6 +741,71 @@ class TestRestart:
         with open(restart.state, "w") as f:
             f.write("{not json")
         assert restart.start().order == ["s1"]
+
+
+class TestReopeningClosedSessions:
+    def sessions_op(self, restart):
+        return [o for t, m in restart.sent for o in m["ops"] if o["op"] == "sessions"][-1]
+
+    def test_a_closed_conversation_is_offered_and_comes_back_with_its_history(self, restart):
+        write_transcript(restart.config, "cli-1", CONVERSATION)
+        svc = restart.start()
+        s2 = new(svc)
+        say(svc, kind="send", sid="s1", text="list the modules")
+        learn(svc, "s1", "cli-1")
+        say(svc, kind="close", sid="s1")
+        assert self.sessions_op(restart)["recent"] == [{"id": "cli-1", "title": "list the modules"}]
+
+        say(svc, kind="reopen", cli_session="cli-1", nonce="n9")
+        op = self.sessions_op(restart)
+        assert op["nonce"] == "n9" and op["created"] in svc.convs and op["recent"] == []
+        back = svc.convs[op["created"]]
+        assert back.title == "list the modules" and back.cli_session == "cli-1" and [i["kind"] for i in back.transcript.items][0] == "user"
+        assert svc.order == [s2, back.sid]
+
+    def test_the_list_survives_a_restart_and_is_newest_first_without_repeats(self, restart):
+        first = restart.start()
+        for n in (1, 2):
+            sid = new(first)
+            say(first, kind="send", sid=sid, text=f"talk {n}")
+            learn(first, sid, f"cli-{n}")
+            say(first, kind="close", sid=sid)
+        assert [c["cli_session"] for c in restart.start().closed] == ["cli-2", "cli-1"]
+
+    def test_a_tab_that_never_had_a_conversation_is_not_kept(self, restart):
+        svc = restart.start()
+        new(svc)
+        say(svc, kind="close", sid="s1")
+        assert svc.closed == []
+
+    def test_the_list_is_capped(self, restart):
+        from clClaudeChat import MAX_CLOSED
+        svc = restart.start()
+        for n in range(MAX_CLOSED + 5):
+            sid = new(svc)
+            say(svc, kind="send", sid=sid, text="x")
+            learn(svc, sid, f"cli-{n}")
+            say(svc, kind="close", sid=sid)
+        assert len(svc.closed) == MAX_CLOSED and svc.closed[0]["cli_session"] == f"cli-{MAX_CLOSED + 4}"
+
+    def test_an_unknown_conversation_is_ignored_and_a_transcript_that_is_gone_gives_an_empty_tab(self, restart):
+        svc = restart.start()
+        say(svc, kind="reopen", cli_session="nope")
+        assert svc.order == ["s1"]
+        sid = new(svc)
+        say(svc, kind="send", sid=sid, text="a")
+        learn(svc, sid, "cli-gone")
+        say(svc, kind="close", sid=sid)
+        say(svc, kind="reopen", cli_session="cli-gone")
+        back = svc.convs[svc.order[-1]]
+        assert back.transcript.items == [] and back.cli_session is None and back.title == "a"
+
+
+class TestFileMentions:
+    def test_the_matching_files_are_answered_with_the_nonce(self, svc):
+        svc._files = type("F", (), {"find": lambda self, q, limit=30: [f"src/{q}.py"]})()
+        say(svc, kind="files", query="clDaemon", nonce="f1")
+        assert last_ops(svc) == [{"op": "files", "nonce": "f1", "list": ["src/clDaemon.py"]}]
 
 
 class TestResumeArguments:

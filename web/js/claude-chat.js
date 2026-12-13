@@ -11,11 +11,11 @@
 // Several sessions can run at once, each a conversation of its own with its own robot: they are tabs above the conversation (or a list in the panel, a
 // column of robots in the rail), and a switcher in the status bar when the window is narrow. A session that needs you or finishes says so on its tab.
 import { bridge } from "./bridge.js";
-import { h } from "./ui.js";
+import { h, icon } from "./ui.js";
 import { openExternal } from "./shell.js";
 import { renderMarkdown } from "./markdown.js";
 import { robotEl, setRobot } from "./robot.js";
-import { createStore, applyOps, isBusy, formatCost, limitInfo, slashMatches, toolPreview, alwaysLabel, resultSummary, historyOf, modeLabel, nextMode,
+import { createStore, applyOps, isBusy, formatCost, limitInfo, slashMatches, mentionAt, applyMention, toolPreview, alwaysLabel, resultSummary, historyOf, modeLabel, nextMode,
          prettyModel, isImage, turnSteps, stepStats, fileChanges, robotState, robotText, layoutFor, badgeOf, stepSession, afterClose, needsYou } from "./chat-model.js";
 
 export const TOPIC_IN = "jarvis/claude/chat/in", TOPIC_OUT = "jarvis/claude/chat/out";
@@ -25,6 +25,8 @@ const LOCAL_COMMAND = { name: "terminal", description: "Open a shell terminal in
 const RESULT_DOM_CHARS = 6000;                                      // how much of a tool's output is put on the page (the rest is in the conversation anyway)
 const ROBOT_WORDS = { idle: "idle", think: "thinking", work: "working", ask: "needs you", talk: "answering" };
 const isStep = (i) => i && (i.kind === "tool" || i.kind === "permission");
+export const STRIP_TABS_KEY = "jarvis.claude.striptabs.v1";         // "on" | "off": the tab row in the narrowest layout (where a menu in the status bar replaces it)
+const readStripTabs = () => { try { return localStorage.getItem(STRIP_TABS_KEY) === "on"; } catch { return false; } };
 const readStyle = () => { try { return localStorage.getItem(STYLE_KEY) === "list" ? "list" : "tabs"; } catch { return "tabs"; } };
 
 /** `onState({ busy, text, state, more })` is called whenever the state of the session on screen changes (the window's title bar shows it); `more` is another
@@ -34,6 +36,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
   const gone = new Set();                                           // ids that were closed: nothing more is drawn for them
   let order = [], S = null;                                         // the ids in tab order; the session on screen
   let info = { commands: [], models: [] }, limits = {};             // what every session shares: the CLI's commands and models, and the account's usage limits
+  let recent = [], mention = null, mentionTimer = null, mentionNonce = null;       // closed sessions that can come back; the "@file" being completed
   let heard = false, slashAt = 0, slashQuery = "", pinned = false, auto = false, panelQueued = false, renaming = false, pendingNonce = null, lastSig = "", style = readStyle();
 
   // ---------------------------------------------------------------- structure
@@ -44,6 +47,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
   const input = h("textarea", { class: "cc-input", rows: "1", placeholder: "Message Claude…", "aria-label": "Message Claude", spellcheck: "false" });
   const sendBtn = h("button", { class: "cc-send", type: "button", "aria-label": "Send", title: "Send (Enter)", onclick: () => (isBusy(S.store.status) && !input.value.trim() ? stop() : send()) });
   const slash = h("div", { class: "cc-slash", role: "listbox", hidden: true });
+  const mentions = h("div", { class: "cc-slash cc-mention", role: "listbox", "aria-label": "Files", hidden: true });
   const atts = h("div", { class: "cc-atts", hidden: true });
   const modeChip = h("button", { class: "cc-chip", type: "button", title: "Permissions: how much Claude asks before acting (Shift+Tab)", onclick: () => setMode(nextMode(S.store.status.mode)) });
   const modelChip = h("button", { class: "cc-chip", type: "button", title: "Model", onclick: () => togglePop() });
@@ -51,7 +55,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
   const speakChip = h("button", { class: "cc-chip", type: "button", title: "Voice questions are always answered aloud. Auto: typed messages are answered in silence. All: typed ones are read aloud too.", onclick: () => pub("set_speak", { mode: S.store.status.speak === "all" ? "auto" : "all" }) });
   const usage = h("span", { class: "cc-usage" });
   const meta = h("div", { class: "cc-meta" }, modeChip, h("span", { class: "cc-modelwrap" }, modelChip, pop), speakChip, h("span", { class: "cc-spacer" }), usage);
-  const dock = h("div", { class: "cc-dock" }, slash, atts, h("div", { class: "cc-compose" }, input, sendBtn), meta);
+  const dock = h("div", { class: "cc-dock" }, slash, mentions, atts, h("div", { class: "cc-compose" }, input, sendBtn), meta);
 
   // the sessions: tabs above the conversation, a list in the panel, robots in the rail, a switcher in the status bar
   const tabs = h("div", { class: "cc-tabs", role: "tablist", "aria-label": "Sessions", hidden: true });
@@ -62,7 +66,9 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
 
   // the status bar (narrow windows) and the panel (every size: a column, a drawer or an overlay)
   const stripTitle = h("span", { class: "st" }), stripSub = h("span", { class: "sm" }), stripFill = h("i");
-  const strip = h("div", { class: "cc-strip" }, switcher, stripTitle, stripSub, h("span", { class: "gap" }), h("span", { class: "bar3" }, stripFill),
+  let stripTabs = readStripTabs();
+  const tabsBtn = h("button", { class: "cc-btn cc-tabsbtn", type: "button", title: "Show the session tabs", "aria-pressed": String(stripTabs), onclick: () => setStripTabs(!stripTabs) }, "Tabs");
+  const strip = h("div", { class: "cc-strip" }, switcher, stripTitle, stripSub, h("span", { class: "gap" }), h("span", { class: "bar3" }, stripFill), tabsBtn,
     h("button", { class: "cc-btn", type: "button", onclick: () => openPanel() }, "Steps"));
   const statRobot = robotEl(44), statTitle = h("b"), statSub = h("small"), barFill = h("i"), stepCount = h("span"), stepsEl = h("ul", { class: "cc-steps" }), filesEl = h("div", { class: "cc-files" }), sheetEl = h("div", { class: "cc-sheetwrap" });
   const panel = h("div", { class: "cc-panel" }, listEl,
@@ -74,7 +80,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
   const side = h("aside", { class: "cc-side" }, railEl, tab, panel);
   const scrim = h("div", { class: "cc-scrim", onclick: () => closePanel() });
   const probe = h("span", { class: "cc-probe", "aria-hidden": "true" });
-  const root = h("div", { class: "cc", "data-m": "wide", "data-h": "tall", "data-w": "ok", "data-ss": style }, h("div", { class: "cc-main" }, tabs, strip, body, hintBar, dock), side, scrim, menu, probe);
+  const root = h("div", { class: "cc", "data-m": "wide", "data-h": "tall", "data-w": "ok", "data-ss": style, "data-st": stripTabs ? "on" : "off" }, h("div", { class: "cc-main" }, tabs, strip, body, hintBar, dock), side, scrim, menu, probe);
   host.append(root);
 
   /** One session: the conversation (its own store and its own scrolling list) and what the view keeps of it. */
@@ -277,7 +283,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
   /** Draws the tabs, the list, the rail and the switcher (only when something about them changed). Returns the rows. */
   function paintSessions(force) {
     const rows = rowsOf(), at = S.id;
-    const sig = JSON.stringify([rows, at, style]);
+    const sig = JSON.stringify([rows, at, style, recent]);
     if (renaming || (sig === lastSig && !force)) return rows;
     lastSig = sig;
     tabs.hidden = !rows.length;
@@ -285,19 +291,28 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
       robotEl(18, r.robot), h("span", { class: "t" }, r.title), badgeEl(r.badge, true),
       h("span", { class: "x", role: "button", "aria-label": `Close ${r.title}`, title: "Close (Alt+W)", onclick: (e) => { e.stopPropagation(); closeSession(r.id); } }, "✕"))),
       h("button", { class: "s-new", type: "button", title: "New session (Alt+N)", "aria-label": "New session", onclick: () => newSession() }, "+"),
+      ...(recent.length ? [h("button", { class: "s-new s-recent", type: "button", title: "Reopen a closed session", "aria-label": "Reopen a closed session", "aria-haspopup": "menu", onclick: (e) => toggleRecent(e.currentTarget) }, "↺")] : []),
       h("button", { class: "s-style", type: "button", title: "Show the sessions as a list in the panel", "aria-label": "Show the sessions as a list", onclick: () => setStyle("list") }, "☰"));
     listEl.replaceChildren(h("div", { class: "hd" }, h("span", {}, "Sessions"), h("span", { class: "hd-act" },
-      h("button", { type: "button", onclick: () => newSession() }, "+ New"), h("button", { type: "button", title: "Show the sessions as tabs", onclick: () => setStyle("tabs") }, "Tabs"))),
+      h("button", { type: "button", onclick: () => newSession() }, "+ New"),
+      recent.length ? h("button", { type: "button", title: "Reopen a closed session", onclick: (e) => toggleRecent(e.currentTarget) }, "↺ Recent") : null, h("button", { type: "button", title: "Show the sessions as tabs", onclick: () => setStyle("tabs") }, "Tabs"))),
       ...rows.map((r) => h("button", { class: "row-s", type: "button", "data-sid": r.id, "aria-selected": String(r.id === at), onclick: () => show(r.id) },
         robotEl(22, r.robot), h("span", { class: "t" }, r.title, h("small", {}, ROBOT_WORDS[r.robot] || "")), badgeEl(r.badge))));
     railEl.replaceChildren(...rows.map((r) => h("button", { class: "rs", type: "button", "data-sid": r.id, "aria-selected": String(r.id === at), title: r.title, onclick: () => show(r.id) },
-      robotEl(26, r.robot), r.badge === "ask" ? h("span", { class: "b ask short" }, "!") : badgeEl(r.badge, true))), h("button", { class: "plus", type: "button", "aria-label": "New session", title: "New session (Alt+N)", onclick: () => newSession() }, "+"));
+      robotEl(26, r.robot), r.badge === "ask" ? h("span", { class: "b ask short" }, "!") : badgeEl(r.badge, true))), h("button", { class: "plus", type: "button", "aria-label": "New session", title: "New session (Alt+N)", onclick: () => newSession() }, icon("add.svg", { size: 14 })),
+      h("button", { class: "plus tabs-back", type: "button", "aria-label": "Show the sessions as tabs", title: "Show the sessions as tabs", onclick: () => setStyle("tabs") }));      // the list style hides the tabs: the way back is here too
     const cur = rows.find((r) => r.id === at) || rows[0];
     switcher.replaceChildren(robotEl(18, cur ? cur.robot : "idle"), h("span", { class: "t" }, cur ? cur.title : "Claude"), h("span", { class: "n" }, String(rows.length || 1)),
       rows.some((r) => r.id !== at && r.badge === "ask") ? h("span", { class: "b ask short" }, "!") : null, " ▾");
     const sel = tabs.querySelector('[aria-selected="true"]');
     if (sel && tabs.scrollWidth > tabs.clientWidth) sel.scrollIntoView({ block: "nearest", inline: "nearest" });
     return rows;
+  }
+  /** The narrowest layout (a status bar with a sessions menu instead of tabs): this button puts the tab row back, and takes it away again. */
+  function setStripTabs(on) {
+    stripTabs = on; root.dataset.st = on ? "on" : "off"; tabsBtn.setAttribute("aria-pressed", String(on)); lastSig = "";
+    try { localStorage.setItem(STRIP_TABS_KEY, on ? "on" : "off"); } catch { /* a private window: it is simply not remembered */ }
+    paintSessions(true);
   }
   function setStyle(next) {
     style = next; root.dataset.ss = next; lastSig = "";
@@ -317,8 +332,18 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
     menu.classList.add("on");
     menu.style.left = `${Math.max(6, Math.min(a.left - r.left, r.width - menu.offsetWidth - 6))}px`;
   }
+  /** The menu of closed conversations: one click brings one back as a new tab (the service reads its history and resumes it). */
+  function toggleRecent(anchor) {
+    if (menu.classList.contains("on")) { closeMenu(); return; }
+    menu.replaceChildren(h("div", { class: "cap" }, "Reopen a closed session"),
+      ...recent.map((r) => h("button", { class: "row-s", type: "button", role: "menuitem", title: r.title,
+        onclick: () => { closeMenu(); pendingNonce = `n${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`; bridge.pub(TOPIC_IN, { kind: "reopen", cli_session: r.id, nonce: pendingNonce }); } }, h("span", { class: "t" }, r.title))));
+    const a = anchor.getBoundingClientRect(), r = root.getBoundingClientRect();
+    menu.classList.add("on");
+    menu.style.left = `${Math.max(6, Math.min(a.left - r.left, r.width - menu.offsetWidth - 6))}px`; menu.style.top = `${a.bottom - r.top + 4}px`;
+  }
   function closeMenu() { menu.classList.remove("on"); }
-  document.addEventListener("pointerdown", (e) => { if (menu.classList.contains("on") && !menu.contains(e.target) && !switcher.contains(e.target)) closeMenu(); });
+  document.addEventListener("pointerdown", (e) => { if (menu.classList.contains("on") && !menu.contains(e.target) && !switcher.contains(e.target) && !e.target.closest(".s-recent, .cc-sessions .hd-act button")) closeMenu(); });
 
   function beginRename(host, id) {
     const s = sessions.get(id);
@@ -342,7 +367,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
     S = s; s.unread = false;
     if (prev.id === null) prev.scroll.remove();                      // the empty page shown before the service answered
     for (const x of sessions.values()) x.scroll.hidden = x !== s;
-    input.value = s.text; slashQuery = ""; slash.hidden = true; pop.hidden = true; autosize(); paintAtts();
+    input.value = s.text; slashQuery = ""; slash.hidden = true; pop.hidden = true; closeMentions(); autosize(); paintAtts();
     jump.hidden = s.stick;
     requestAnimationFrame(() => { s.scroll.scrollTop = s.stick ? s.scroll.scrollHeight : s.top; });
     bridge.pub(TOPIC_IN, { kind: "select", sid: id });
@@ -355,6 +380,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
   function onSessions(op) {
     const before = order;
     order = (op.list || []).map((x) => x.id);
+    recent = Array.isArray(op.recent) ? op.recent : [];
     for (const x of op.list || []) { const s = session(x.id); s.title = x.title || s.title; }
     if (op.closed) {
       gone.add(op.closed);
@@ -414,6 +440,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
       if (op.op === "sessions") onSessions(op);
       else if (op.op === "info") { info = { commands: [], models: [], ...op.info }; paintSlash(); }
       else if (op.op === "limits") { limits = op.limits || {}; paintUsage(); }
+      else if (op.op === "files") { if (op.nonce && op.nonce === mentionNonce) paintMentions(op.list || []); }
       else if (op.sid && !gone.has(op.sid)) {
         const s = session(op.sid), wasBusy = isBusy(s.store.status);
         for (const c of applyOps(s.store, [op])) {
@@ -441,7 +468,7 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
     if (!text && !S.attachments.length) return;
     if (text.toLowerCase() === "/terminal") { input.value = ""; slashQuery = ""; autosize(); paintSlash(); onTerminal(); return; }      // a local command: never sent to Claude
     pub("send", { text, images: S.attachments.map((a) => ({ media_type: a.media_type, data: a.data })) });
-    input.value = ""; slashQuery = ""; S.attachments = []; paintAtts(); S.historyAt = -1; S.recall = ""; autosize(); paintSlash(); paintStatus();
+    input.value = ""; slashQuery = ""; closeMentions(); S.attachments = []; paintAtts(); S.historyAt = -1; S.recall = ""; autosize(); paintSlash(); paintStatus();
     S.stick = true; toBottom(S, true);
   }
   const stop = () => pub("interrupt");
@@ -463,8 +490,50 @@ export function createChat(host, { onState = () => {}, onTerminal = () => {} } =
   }
   function pick(c) { input.value = `/${c.name} `; slashQuery = input.value; slash.hidden = true; input.focus(); autosize(); }
 
-  input.addEventListener("input", () => { slashQuery = input.value; slashAt = 0; autosize(); paintSlash(); paintStatus(); });
+  // "@" completes a file name: what is typed after it is sent to the service (debounced), which answers with the project's files that match; arrows move,
+  // Tab or Enter write "@path " into the text, Esc closes. Claude reads the file itself from the path.
+  function closeMentions() { mention = null; clearTimeout(mentionTimer); mentionNonce = null; mentions.hidden = true; mentions._found = []; }
+  function updateMention() {
+    const m = slash.hidden ? mentionAt(input.value, input.selectionStart) : null;
+    if (!m) { closeMentions(); return; }
+    if (mention && mention.m.start === m.start && mention.m.query === m.query) return;
+    mention = { m, at: 0 };
+    clearTimeout(mentionTimer);
+    mentionTimer = setTimeout(() => { mentionNonce = `f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`; bridge.pub(TOPIC_IN, { kind: "files", query: m.query, nonce: mentionNonce }); }, 120);
+  }
+  function paintMentions(list) {
+    if (!mention) return;
+    mentions._found = list; mention.at = Math.min(mention.at, Math.max(list.length - 1, 0));
+    mentions.hidden = !list.length;
+    mentions.replaceChildren(...list.map((path, i) => {
+      const slashAt2 = path.lastIndexOf("/");
+      return h("button", { class: "cc-slash-item" + (i === mention.at ? " on" : ""), type: "button", role: "option", "aria-selected": String(i === mention.at),
+        onpointerenter: () => { mention.at = i; markMentions(false); }, onpointerdown: (e) => { e.preventDefault(); pickMention(path); } },
+        h("b", {}, slashAt2 < 0 ? path : path.slice(slashAt2 + 1)), h("span", {}, slashAt2 < 0 ? "" : path.slice(0, slashAt2)));
+    }));
+    if (list.length) fitMenu(mentions);
+  }
+  function markMentions(reveal) {
+    [...mentions.children].forEach((el, i) => { el.classList.toggle("on", i === mention.at); el.setAttribute("aria-selected", String(i === mention.at)); });
+    if (reveal && mentions.children[mention.at]) mentions.children[mention.at].scrollIntoView({ block: "nearest" });
+  }
+  function pickMention(path) {
+    if (!mention) return;
+    const r = applyMention(input.value, mention.m, input.selectionStart, path);
+    input.value = r.text; input.setSelectionRange(r.caret, r.caret); closeMentions(); input.focus(); autosize();
+  }
+  const mentionOpen = () => !mentions.hidden && mentions._found && mentions._found.length;
+
+  input.addEventListener("input", () => { slashQuery = input.value; slashAt = 0; autosize(); paintSlash(); paintStatus(); updateMention(); });
+  input.addEventListener("click", updateMention);
+  input.addEventListener("keyup", (e) => { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) updateMention(); });
+  input.addEventListener("blur", () => setTimeout(closeMentions, 150));
   input.addEventListener("keydown", (e) => {
+    if (mentionOpen()) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); mention.at = (mention.at + (e.key === "ArrowDown" ? 1 : mentions._found.length - 1)) % mentions._found.length; markMentions(true); return; }
+      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) { e.preventDefault(); pickMention(mentions._found[mention.at]); return; }
+      if (e.key === "Escape") { e.preventDefault(); closeMentions(); return; }
+    }
     const menuOpen = !slash.hidden && slash._found && slash._found.length;
     if (menuOpen && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       e.preventDefault();

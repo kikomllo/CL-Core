@@ -94,6 +94,21 @@ export function slashMatches(commands, input, limit = 8) {
   return [...starts, ...has].slice(0, limit);
 }
 
+/** The "@file" being typed just before the caret: {start, query} (start = where its "@" is) or null. An "@" counts only at the start of the text or after
+ *  whitespace (an e-mail address is not a mention), and the word must still be being typed (no whitespace between the "@" and the caret). */
+export function mentionAt(text, caret) {
+  const before = String(text ?? "").slice(0, caret ?? 0);
+  const m = /(^|\s)@([^\s@]*)$/.exec(before);
+  return m ? { start: before.length - m[2].length - 1, query: m[2] } : null;
+}
+
+/** The text with that mention completed to "@path " and where the caret goes (after the space). */
+export function applyMention(text, mention, caret, path) {
+  const t = String(text ?? "");
+  const head = t.slice(0, mention.start) + "@" + path + " ";
+  return { text: head + t.slice(caret), caret: head.length };
+}
+
 const lines = (s) => String(s ?? "").split("\n");
 const clip = (arr, n) => (arr.length > n ? [...arr.slice(0, n), `… ${arr.length - n} more lines`] : arr);
 

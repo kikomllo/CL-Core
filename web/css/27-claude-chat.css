@@ -152,6 +152,7 @@ details.cc-think { display: block; } details.cc-think > summary { cursor: pointe
 .cc-pop-item b, .cc-slash-item b { color: var(--cream); font-weight: 600; } .cc-slash-item span { font-size: calc(11 * var(--u)); color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .cc-pop-item span { font-size: calc(11 * var(--u)); color: var(--text-dim); overflow-wrap: anywhere; }      /* the model list wraps: it is as wide as the composer at most, never wider than the window */
 .cc-slash { position: absolute; left: calc(12 * var(--u)); right: calc(12 * var(--u)); bottom: calc(100% + 4 * var(--u)); z-index: 6; max-height: min(calc(260 * var(--u)), var(--room, 260px)); overflow-y: auto; padding: calc(4 * var(--u)); border: 1px solid var(--panel-border-strong); border-radius: calc(9 * var(--u)); background: var(--panel); box-shadow: 0 calc(6 * var(--u)) calc(20 * var(--u)) rgba(0,0,0,.6); }
+.cc-mention .cc-slash-item { flex-direction: row; align-items: baseline; gap: calc(10 * var(--u)); } .cc-mention .cc-slash-item span { min-width: 0; flex: 1 1 auto; }
 .cc-slash[hidden], .cc-pop[hidden], .cc-atts[hidden], .cc-jump[hidden], .cc-hint[hidden], .cc-tab .n[hidden] { display: none; }
 .cc-atts { display: flex; flex-wrap: wrap; gap: calc(6 * var(--u)); }
 .cc-att { position: relative; } .cc-att img { height: calc(48 * var(--u)); border-radius: calc(6 * var(--u)); border: 1px solid var(--divider); display: block; }
@@ -187,7 +188,8 @@ details.cc-think { display: block; } details.cc-think > summary { cursor: pointe
 .cc-rail .rs { position: relative; width: calc(40 * var(--u)); height: calc(40 * var(--u)); flex: none; border-radius: calc(10 * var(--u)); border: 1px solid transparent; background: none; cursor: pointer; display: grid; place-items: center; padding: 0; }
 .cc-rail .rs[aria-selected="true"] { border-color: var(--panel-border-strong); background: rgba(255,150,0,.14); } .cc-rail .rs:hover { background: var(--divider); } .cc-rail .rs .rbw { width: calc(26 * var(--u)); height: calc(26 * var(--u)); }
 .cc-rail .rs .b { position: absolute; top: calc(2 * var(--u)); right: calc(2 * var(--u)); }
-.cc-rail .plus { flex: none; width: calc(28 * var(--u)); height: calc(28 * var(--u)); border-radius: calc(8 * var(--u)); border: 1px dashed var(--panel-border-strong); background: none; color: var(--text-dim); cursor: pointer; } .cc-rail .plus:hover { color: var(--accent); }
+.cc-rail .plus { display: grid; place-items: center; padding: 0; line-height: 1; flex: none; width: calc(28 * var(--u)); height: calc(28 * var(--u)); border-radius: calc(8 * var(--u)); border: 1px dashed var(--panel-border-strong); background: none; color: var(--text-dim); cursor: pointer; } .cc-rail .plus:hover { color: var(--accent); }
+.cc-rail .tabs-back::before { content: ""; width: calc(13 * var(--u)); height: calc(8 * var(--u)); border: 1.5px solid currentColor; border-radius: calc(2 * var(--u)); }      /* a tab, drawn: a text glyph sits off-centre */
 .cc-swb { display: none; align-items: center; gap: calc(6 * var(--u)); min-width: 0; max-width: 48%; padding: calc(3 * var(--u)) calc(9 * var(--u)) calc(3 * var(--u)) calc(6 * var(--u)); border-radius: 999px; border: 1px solid var(--panel-border-strong); background: rgba(0,0,0,.3); color: var(--cream); font: 600 calc(12 * var(--u)) var(--cc-font); cursor: pointer; }
 .cc-swb .rbw { width: calc(18 * var(--u)); height: calc(18 * var(--u)); } .cc-swb .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; } .cc-swb .n { font: 700 calc(10 * var(--u)) var(--font); color: var(--text-dim); }
 .cc-smenu { display: none; position: absolute; z-index: 9; min-width: calc(250 * var(--u)); max-width: calc(100% - 12 * var(--u)); padding: calc(5 * var(--u)); border: 1px solid var(--panel-border-strong); border-radius: calc(10 * var(--u)); background: var(--panel); box-shadow: 0 calc(12 * var(--u)) calc(34 * var(--u)) rgba(0,0,0,.6); max-height: 80%; overflow-y: auto; }
@@ -201,6 +203,10 @@ details.cc-think { display: block; } details.cc-think > summary { cursor: pointe
 .cc[data-m="rail"][data-ss="list"] .cc-rail { display: flex; }
 .cc[data-m="strip"] .cc-swb { display: inline-flex; } .cc[data-m="strip"] .cc-tabs, .cc[data-m="strip"] .cc-sessions, .cc[data-m="strip"] .cc-rail { display: none; }
 .cc[data-w="tiny"] .cc-swb .n { display: none; }
+/* the narrow layout's tab row, when the Tabs button in its status bar is on: tabs replace the menu (the list style is for the wider layouts) */
+.cc[data-m="strip"][data-st="on"] .cc-tabs:not([hidden]) { display: flex; } .cc[data-m="strip"][data-st="on"] .cc-swb { display: none; }
+.cc[data-m="strip"][data-st="on"] .cc-tabs .s-style { display: none; }
+.cc-tabsbtn[aria-pressed="true"] { background: var(--row-active); color: var(--accent); border-color: var(--accent); }
 .cc[data-h="short"] .cc-tabs { padding-top: calc(4 * var(--u)); } .cc[data-h="short"] .s-tab { padding-top: calc(4 * var(--u)); padding-bottom: calc(4 * var(--u)); }
 .cc[data-h="short"] .cc-sessions { display: none !important; }
 @media (prefers-reduced-motion: reduce) { .rb *, .spin, .cc-think.live > span:last-child, .cc .b.ask { animation: none !important; } }

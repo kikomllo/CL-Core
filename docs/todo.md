@@ -7,10 +7,6 @@ The one place to see what is still to implement. Updated 2026-12-01. Each item s
 One line per item; the detail is in the section named. Order inside a group is the order I would take them.
 
 **Ready: code only, no owner input, testable without hardware**
-1. **Timed on/off (schedules) in `clAutomation`** (M, *Smart devices*): self-contained, the plug already works live.
-2. **Settings -> Lights: the Tapo colour gamma slider** and the Tuya add-device form + discovery scan (S each, *Smart devices*). Only "should 2.2 become the default" needs you.
-3. **Claude chat leftovers** (M, *Done recently*): `@file` mentions, a list of closed sessions to reopen.
-4. **Start on login re-writes its entry at boot when the repo path changed** (S, *Tech debt*).
 5. **Windows media overlay shows the stale title after a queue jump** (S, optional, *Spotify*).
 7. **Spikes (1 hour each, decide before building)**: notification feed (does Windows allow it) and embedded player (`mpv` + `yt-dlp`), *Other ideas*.
 8. **Reorder from Up Next** (M, *Spotify*): the 30-minute scope check first; the search window it was waiting on now exists.
@@ -46,11 +42,9 @@ One line per item; the detail is in the section named. Order inside a group is t
 
 ## Smart devices (`docs/smart_devices_plan.md`, in this order)
 
-- [ ] **LSC Smart Connect plug (Tuya, local)**: built and tested with a fake device (`kind: plug`, `clTuya.py`, `tuya` branch, plug row, "all lights" excludes plugs). Live-checked 2026-11-25 on the owner's heater (on, off, toggle, colour refused; status follows). Left: voice phrasing ("turn off the heater", batch with the colour retrain), the `tuya` discovery scan and the Settings add-device form. (S)
-- [ ] **Timed on/off (schedules)** in `clAutomation`: weekday + time rules, grace window for missed triggers, **heater max-on fail-safe** persisted across restarts, editor on the light row. (M)
+- [ ] **LSC Smart Connect plug (Tuya, local)**: built and tested with a fake device (`kind: plug`, `clTuya.py`, `tuya` branch, plug row, "all lights" excludes plugs). Live-checked 2026-11-25 on the owner's heater (on, off, toggle, colour refused; status follows). Left: voice phrasing ("turn off the heater", batch with the colour retrain). (S)
 - [ ] Later: watts in the plug's row if it is an energy-meter model; skip a schedule after a manual change; voice "turn the heater on at seven". (M)
 - [ ] **Voice lines for devices that are not lights**: the spoken reply to "turn off the heater" is the light wording ("lights off"). Give plugs their own replies ("heater off" / "switching the heater on"), chosen from the target's `kind` in `clControl`'s feedback or the daemon's reply path, and add plug phrasing to `config/intents.json` (`{light_target}` already routes "the heater"; check `benchmark_slm.py`). **Batch with the colour-command retrain** so the models are trained once (`training/CLAUDE.md`). (M)
-- [ ] **Tapo colour correction** (`core.json` `settings.light_colour_gamma`, the owner kept 2.2 on 2026-11-25 after comparing; the code default is 1 = none): show it as a slider in Settings -> Lights, and decide whether 2.2 becomes the default so the laptop matches the desktop (`core.json` is per machine). WiZ bulbs are not corrected yet: judge them by eye first. (S)
 
 ## Google Calendar (`docs/google_calendar_plan.md`)
 
@@ -95,7 +89,6 @@ One line per item; the detail is in the section named. Order inside a group is t
 
 ## Tech debt and housekeeping
 
-- [ ] **Start on login** stores absolute paths: after moving the repo, toggle it off and on. Optional: re-write the entry at boot when the path changed. (S)
 
 Found while rewriting the context docs from the code (2026-12-11), each checked against the code. None is a crash:
 - [ ] **Redis is unused scaffold.** `redis==8.0.0` is pinned in `requirements.txt`, `clRedisClient.py` is imported nowhere and `tests/test_redis_migration.py` is empty. Remove the pin and files, or finish the migration. (S) (`config.md`)
@@ -106,8 +99,26 @@ Found while rewriting the context docs from the code (2026-12-11), each checked 
 
 - [ ] **Claude context rewrite (started 2026-12-10; backup of the old context in `c:\GitHub\CL-Core_context_backup_20261210\`, outside the repo).** Done 2026-12-11: `CLAUDE.md` router and every `docs/context/*.md` rebuilt from the code, `web_ui_plan.md` slimmed to a status page, `training/CLAUDE.md` split (SLM stays, voice training moved to `docs/context/voice-training.md`). Blind test done 2026-12-11 (six tasks; it found missing recipes and storage/reset notes, now added to `daemon.md`, `web-ui.md`, `voice-pipeline.md`, `claude-chat.md`, `tts.md`). Nested `CLAUDE.md` files exist for `training/`, `web/` and `shell/` (not `src/`: one flat folder of unrelated services). Left: (2) with approval: a generated code map (not recommended), a `CLAUDE.local.md` for the laptop (the desktop's exists; root clutter moved to `outputs/transcripts/`, deny-read rules are in `.claude/settings.json`); (3) small undocumented Qt widgets (`clMarqueeLabel`, `clNoteWidget`, `clReminderWidget`, `clUpdateWidget`, `clZoomTextEdit`) and utilities (`clColour`, `clEnvLoader`, `clLogging`). (M)
 
+## Inbox (added from the dashboard)
+
+- [ ] **Every widget should have a marquee when its text does not fit.**
+- [ ] **Check if the included libraries can be reduced.**
+- [ ] **Check if a listener for media changes can be added.**
+- [ ] **The framerate drops when transitioning to idle, and the deflation of the visualizer is laggy.** Cause (`web/js/orb.js` `frame`): the orb is capped at 8 Hz as soon as opacity and scale are within 0.01 of their targets, while the rings, waves and particles keep moving (the idle wave keeps `amp` 10, so particles never stop), so the last part of the deflation and the whole idle look step visibly. Plan: (1) ease the cap instead of a hard 60 → 8 jump (e.g. 30 Hz while anything but opacity/scale is still moving), and raise the idle rate from 8 to about 24-30 Hz; (2) a "user is here" boost: full rate while there was key/mouse activity in the last ~30 s, the low rate otherwise. The page already sees its own keys/clicks (`web/js/activity.js`); for the whole PC, `clKeybinds.py` already has a global pynput keyboard listener but only publishes `jarvis/sys/user_activity` on hotkeys, so either widen it (any key press, still rate-limited to one per 5 s; mouse needs a second `pynput.mouse` listener, which costs a thread) or read the OS idle time once a second (Windows `GetLastInputInfo`, Linux `xprintidle`/`XScreenSaver`; no hooks, cheaper, and the better fit for "efficient first"). Measure frame times before and after in the shell; the overlay window stays hidden when idle so only the dashboard orb is affected. (S-M)
+- [ ] **Nicknames: the user can say "open (x)" and it opens an app, widget, etc.**
+- [ ] **Settings widget: the options are tight against the bars and options, check the paddings and formatting of the panels.**
+- [ ] **Media widget: make the 4 tab circles bigger (30/34 instead of 24/28, icons 15/17), raise the row cap from 232 to about 280, maybe show the chosen device in App Volume.**
+- [ ] **Lyrics with too many lines appear in front of the UI: hide what leaves the space reserved for them, so zooming out the visualizer reveals them but a small zoom does not.**
+- [ ] **A low confidence score on music does not pull a list of songs, visually.**
+
 ## Done recently
 
+- [x] Claude chat: `@file` mentions and reopening closed sessions (2026-12-12): `@` in the composer lists matching project files (`clChatFiles.py`), a `↺` button in the tab row brings a closed conversation back with its history; tests in `test_clChatFiles.py`, `test_clClaudeChat.py`, `test_webChat.py`. Not looked at on screen yet. Details in `docs/context/claude-chat.md`.
+- [x] Settings -> Lights: the Tapo colour correction slider and the Tuya add-device form (2026-12-12): type `tuya` with kind, device id, version, write-only local key (`.env`) and a LAN scan button; tests in `tests/test_webDevices.py`. Not looked at on screen yet. Whether 2.2 should become the default is still your call (your `core.json` has 2.2, the code default is 1).
+- [x] Schedule editor (2026-12-12): a clock button on each light/plug row opens a popover to add, edit and delete that device's timed rules (time, days, on/off, brightness, off-after); saves the whole list through `/api/settings`. Still open: a colour field. Not yet looked at on screen: check it in the dashboard. `docs/context/web-widgets.md`.
+- [x] Timed on/off engine in `clAutomation` (2026-12-12): weekday + time rules, grace window for missed triggers, once per day (persisted), colour/brightness for lights, the heater max-on fail-safe persisted in `data/automation_state.json`, per-machine `schedules_enabled`; 19 tests. Details in `docs/context/automation.md`.
+- [x] Start on login follows the repo (2026-12-12): `boot.py` runs `clAutostart.refresh()`, which rewrites an enabled entry that points at another folder or interpreter (this also upgrades the old `python.exe` shortcut to `pythonw.exe`); `TestRefreshAtBoot` in `tests/test_clAutostart.py`. The live log-out/log-in check is still an owner to-do.
+- [x] The to-do widget and this file are one list (2026-12-12): the widget's "CL-Core" list is every open task here (tick = moved to "Done recently", add = goes under Inbox, edits to the file show within ~2 s); the 41 tasks the widget held were merged into the file (nine new ones under Inbox) and moved to `data/todos/.trash/`. Details in `docs/context/web-widgets.md`.
 - [x] Silent mode no longer leaks (2026-12-12): removed the `"alarm"` text exemption in `clTTS.py`; only the alarm-ringing prompts and the reminder speech/audio set `ignore_silent`, so "Alarm set for 7:00" and the other confirmations stay muted (`TestSilentMode` in `tests/test_clTTS.py`). Needs an ecosystem restart to take effect.
 - [x] Removed the Claude terminal bridge (2026-12-12): `clClaudeBridge.py` and its Windows/tmux/plain backends, the session base, their tests and `claude-bridge.md` (about 1,600 lines; also the idle ~137 MB `claude` it started at boot, `tmux` and `pyte` as dependencies, the `claude.keys/control_key/resize` actions). "Ask claude" with the chat service down now asks the supervisor to start it and only says "Claude chat is offline." if it does not come up. Signing in is now a manual `claude` run with the chat's config dir (`claude-chat.md`). (M)
 - [x] Retired the Qt dashboard (2026-12-12): `clUI.py`, the `src/ui` widgets (only the Ultron head model stays, it is the source of the web head), `clCalendarWidget`, the scaler/smooth-border/skin-Qt/theme helpers, `modules.json` `"UI"`, the Qt tests and docs (`qt-ui.md`, `qt-skin.md` → `skin.md`, `claude-bridge-widget.md`). Without Node the shell is switched off for the run and the dashboard stays reachable in a browser. PyQt6 stays for `clTrayIcon.py` and the head model. The Qt calibration publisher (`user_activity` on key/click) was replaced by `web/js/activity.js`. (L)

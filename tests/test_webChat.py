@@ -87,6 +87,42 @@ class TestOps:
         assert run("chat-model.js", """(() => { const s = M.createStore(); M.applyOps(s, [{op: "info", info: {commands: [{name: "x"}], models: []}}]); return s.info.commands.length; })()""") == 1
 
 
+class TestFileMentions:
+    def at(self, text, caret=None):
+        caret = len(text) if caret is None else caret
+        return run("chat-model.js", f"M.mentionAt({json.dumps(text)}, {caret})")
+
+    def test_an_at_being_typed_gives_what_follows_it(self):
+        assert self.at("look at @src/clD") == {"start": 8, "query": "src/clD"}
+        assert self.at("@") == {"start": 0, "query": ""}
+        assert self.at("a\n@x") == {"start": 2, "query": "x"}
+
+    def test_an_email_address_or_a_finished_word_is_not_a_mention(self):
+        assert self.at("mail me@home") is None
+        assert self.at("see @file.py now") is None                 # the caret is past the word
+        assert self.at("nothing here") is None
+
+    def test_only_the_text_before_the_caret_counts(self):
+        assert self.at("fix @src/a.py please", 9) == {"start": 4, "query": "src/"}
+
+    def test_picking_replaces_the_word_and_puts_the_caret_after_the_space(self):
+        text, caret = "fix @src/ please", 9
+        r = run("chat-model.js", f'M.applyMention({json.dumps(text)}, M.mentionAt({json.dumps(text)}, {caret}), {caret}, "src/clDaemon.py")')
+        assert r == {"text": "fix @src/clDaemon.py  please", "caret": 21}
+
+    def test_the_composer_asks_the_service_and_closed_sessions_can_be_reopened(self):
+        js = read("web", "js", "claude-chat.js")
+        assert 'kind: "files"' in js and 'op.op === "files"' in js and "pickMention" in js
+        assert 'kind: "reopen"' in js and "toggleRecent" in js and "recent = Array.isArray(op.recent)" in js
+        assert '...(recent.length ? [h("button", { class: "s-new s-recent"' in js
+
+    def test_the_narrow_layout_has_a_button_that_shows_and_hides_the_tab_row(self):
+        js, css = read("web", "js", "claude-chat.js"), read("web", "css", "27-claude-chat.css")
+        assert 'class: "cc-btn cc-tabsbtn"' in js and "setStripTabs" in js and "STRIP_TABS_KEY" in js and '"data-st"' in js
+        assert '.cc[data-m="strip"][data-st="on"] .cc-tabs:not([hidden])' in css
+        assert 'class: "plus tabs-back"' in js            # the rail (list style hides the tabs there) has its own way back to them          # replaceChildren(null) would write the text "null" into the tab row
+
+
 class TestComposerLogic:
     COMMANDS = '[{name: "compact"}, {name: "clear"}, {name: "cost"}, {name: "design-sync"}, {name: "context"}]'
 
