@@ -217,3 +217,80 @@ class TestEndpoints:
         for body in ({"key": "PATH", "value": "x"}, {"key": "LIGHT_IP", "value": "nope"}, {"key": "TAPO_EMAIL", "value": "a\nb=1"}, {"key": "TAPO_EMAIL"}, {"value": "x"}):
             assert (await client.post("/api/env", json=body)).status == 400, body
         assert open(env_path, encoding="utf-8").read() == before
+
+
+class TestTuyaDevices:
+    """A Tuya plug is added in the Lights tab: type, kind, device id, version, the local key (in .env only) and a LAN scan."""
+
+    def add(self, loader, **fields):
+        clWebDevices.apply_device_op(loader, "add_light", {"network": "Home", "name": "heater"})
+        for field, value in fields.items():
+            clWebDevices.apply_device_op(loader, "update_light", {"network": "Home", "name": "heater", "field": field, "value": value})
+        return nets(loader)["Home"]["heater"]
+
+    def test_choosing_tuya_makes_it_a_plug_and_keeps_the_fields_in_devices_json(self, loader):
+        light = self.add(loader, type="tuya", device_id="bf1234567890abcdef", version="3.5", ip="192.168.1.60")
+        assert light == {"ip": "192.168.1.60", "mac": "", "type": "tuya", "kind": "plug", "device_id": "bf1234567890abcdef", "version": "3.5"}
+
+    def test_an_emptied_tuya_field_is_removed_not_kept_empty(self, loader):
+        light = self.add(loader, type="tuya", device_id="bf1234567890abcdef")
+        clWebDevices.apply_device_op(loader, "update_light", {"network": "Home", "name": "heater", "field": "device_id", "value": ""})
+        assert "device_id" not in nets(loader)["Home"]["heater"]
+
+    @pytest.mark.parametrize("field, value", [("kind", "toaster"), ("device_id", "short"), ("device_id", "bf12 34567890abc"), ("version", "9.9"), ("type", "zigbee")])
+    def test_bad_values_are_refused_and_change_nothing(self, loader, field, value):
+        before = nets(loader)
+        with pytest.raises(BadValue):
+            clWebDevices.apply_device_op(loader, "update_light", {"network": "Home", "name": "bedroom", "field": field, "value": value})
+        assert nets(loader) == before
+
+    def test_the_local_key_goes_to_env_and_is_never_read_back(self, env_path):
+        r = clWebDevices.apply_env(env_path, "TUYA_KEY_HEATER", "abcd1234efgh5678")
+        assert r == {"key": "TUYA_KEY_HEATER", "secret": True, "set": True}
+        snap = clWebDevices.env_snapshot(env_path)
+        assert snap["secrets"]["TUYA_KEY_HEATER"] is True and "abcd1234efgh5678" not in json.dumps(snap)
+
+    @pytest.mark.parametrize("key, value", [("TUYA_KEY_", "abcd1234efgh5678"), ("TUYA_KEY_lower", "abcd1234efgh5678"), ("TUYA_KEY_HEATER", "has space in it"), ("TUYA_KEY_HEATER", "short"), ("TUYA_KEYHEATER", "abcd1234efgh5678")])
+    def test_a_bad_key_name_or_key_is_refused(self, env_path, key, value):
+        with pytest.raises(BadValue):
+            clWebDevices.apply_env(env_path, key, value)
+
+    def test_the_key_name_is_the_one_clcontrol_reads(self):
+        name = "kitchen heater"
+        assert "TUYA_KEY_" + name.upper().replace(" ", "_") == "TUYA_KEY_KITCHEN_HEATER"
+        assert clWebDevices.check_env("TUYA_KEY_KITCHEN_HEATER", "abcd1234efgh5678")
+
+
+class TestTuyaScan:
+    def test_the_scan_lists_ip_id_and_version_sorted_by_ip(self):
+        from utils import clTuya
+        fake = lambda **kw: {"192.168.1.100": {"ip": "192.168.1.100", "gwId": "bfaaaaaaaaaa", "version": "3.5"},
+                             "192.168.1.9": {"gwId": "bfbbbbbbbbbb", "version": "3.3"}, "192.168.1.5": {"nothing": 1}}
+        assert clTuya.scan(fake) == [{"ip": "192.168.1.9", "id": "bfbbbbbbbbbb", "version": "3.3"}, {"ip": "192.168.1.100", "id": "bfaaaaaaaaaa", "version": "3.5"}]
+        assert clTuya.scan(lambda **kw: None) == []
+
+    @pytest.mark.asyncio
+    async def test_the_endpoint_wraps_it_and_refuses_another_origin(self, loader, env_path, monkeypatch):
+        from aiohttp.test_utils import TestClient, TestServer
+        import clWebUI
+        monkeypatch.setattr(clWebUI, "_loader", lambda: loader)
+        monkeypatch.setattr(clWebUI.clTuya, "scan", lambda: [{"ip": "1.2.3.4", "id": "bfcccccccccc", "version": "3.5"}])
+        async with TestClient(TestServer(clWebUI.build_app(None))) as c:
+            ok = await c.post("/api/tuya-scan", json={}, headers={"Origin": f"http://127.0.0.1:{clWebUI.PORT}"})
+            assert ok.status == 200 and (await ok.json())["devices"][0]["id"] == "bfcccccccccc"
+            assert (await c.post("/api/tuya-scan", json={}, headers={"Origin": "http://evil.example"})).status == 403
+
+
+class TestLightsTabWiring:
+    def src(self):
+        with open(os.path.join(ROOT, "web", "js", "settings-lights.js"), encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_gamma_slider_saves_through_the_settings_endpoint(self):
+        js = self.src()
+        assert '"light_colour_gamma"' in js and 'min: 1, max: 3' in js and '"/api/settings"' in js
+
+    def test_a_tuya_block_has_its_fields_the_local_key_and_the_scan(self):
+        js = self.src()
+        for needle in ('"tuya"', '"/api/tuya-scan"', 'field: "device_id"', 'field: "version"', 'field: "kind"', 'TUYA_KEY_'):
+            assert needle in js, needle

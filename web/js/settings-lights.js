@@ -80,9 +80,21 @@ export function lightsTab(page) {
   const ip = envField("LIGHT_IP", "Default IP Address", ctx, { placeholder: "192.168.1.100" });
   const mac = envField("LIGHT_MAC", "Default MAC Address", ctx, { placeholder: "aa:bb:cc:dd:ee:ff" });
   const email = envField("TAPO_EMAIL", "Email", ctx), password = envField("TAPO_PASSWORD", "Password", ctx, { secret: true });
+  // Colour correction for Tapo bulbs (settings.light_colour_gamma, read by clControl at every colour command: no restart). It goes through
+  // /api/settings like the other core.json settings; 1 sends the colours as they are, higher deepens them towards what a screen shows.
+  const gammaValue = h("span", { class: "dim" }, "1.0"), gamma = h("input", { type: "range", class: "slider", min: 1, max: 3, step: 0.1, value: 1, "aria-label": "Tapo colour correction" });
+  const showGamma = () => { gammaValue.textContent = Number(gamma.value).toFixed(1); gamma.style.setProperty("--fill", ((gamma.value - 1) / 2) * 100 + "%"); };
+  gamma.addEventListener("input", showGamma);
+  gamma.addEventListener("change", async () => {
+    try { await post("/api/settings", { key: "light_colour_gamma", value: Number(gamma.value) }); ctx.say(""); } catch (e) { ctx.say(`Colour correction: ${e.message}`); }
+  });
   page.append(section("Global Light Settings"), h("label", { class: "set-row" }, h("span", { class: "set-label" }, "Default Light Type"), type), ip.el, mac.el,
-    section("Tapo Account Credentials"), email.el, password.el);
-  fetch("/api/env").then((r) => r.json()).then((env) => { type.value = env.values.LIGHT_TYPE || ""; [ip, mac, email, password].forEach((f) => f.load(env)); }).catch(() => {});
+    section("Tapo Account Credentials"), email.el, password.el,
+    section("Tapo Colour Correction"), h("div", { class: "set-row" }, h("span", { class: "set-label" }, "Deepen colours"), gamma, gammaValue),
+    note("1 = send colours as they are. Around 2.2 makes a Tapo bulb's colours look like the screen's. Applies to the next colour you set, no restart."));
+  fetch("/api/settings").then((r) => r.json()).then((s) => { gamma.value = Math.min(3, Math.max(1, +s.light_colour_gamma || 1)); showGamma(); }).catch(() => {});
+  let keysSet = {};                                                        // TUYA_KEY_<NAME> -> whether that plug has a local key saved (never the key)
+  fetch("/api/env").then((r) => r.json()).then((env) => { type.value = env.values.LIGHT_TYPE || ""; keysSet = env.secrets || {}; [ip, mac, email, password].forEach((f) => f.load(env)); draw(); }).catch(() => {});
 
   // WiFi networks and their lights (devices.json)
   const networks = h("div", { class: "dev-nets" });
@@ -104,6 +116,34 @@ export function lightsTab(page) {
     return h("label", { class: "set-row" }, h("span", { class: "set-label" }, label), sel);
   };
 
+  const keyName = (name) => "TUYA_KEY_" + name.toUpperCase().replace(/ /g, "_");
+
+  /** The Tuya-only part of a light's block: kind, device id, version, the local key (write-only, in .env) and a LAN scan that fills ip/id/version. */
+  function tuyaFields(net, name, info) {
+    const found = h("div", { class: "dev-scan" });
+    const scan = h("button", { class: "btn dashed", onclick: async () => {
+      scan.disabled = true; scan.textContent = "Scanning (about 12 s)…"; found.replaceChildren();
+      try {
+        const d = await post("/api/tuya-scan", {});
+        found.replaceChildren(...(d.devices.length ? d.devices.map((x) => h("button", { class: "btn", title: "Use this device",
+          onclick: async () => { await op("update_light", { network: net, name, field: "ip", value: x.ip }); await op("update_light", { network: net, name, field: "device_id", value: x.id }); await op("update_light", { network: net, name, field: "version", value: x.version }); } },
+          `${x.ip}  ·  ${x.id.slice(0, 8)}…  ·  v${x.version}`)) : [h("div", { class: "dim set-note" }, "No Tuya device answered. Is the plug on and on this network?")]));
+      } catch (e) { ctx.say(`Scan: ${e.message}`); }
+      scan.disabled = false; scan.textContent = "Scan the network";
+    } }, "Scan the network");
+    const key = keyName(name), keyInput = h("input", { class: "mod-input", type: "password", autocomplete: "new-password", spellcheck: "false", "aria-label": "Local key",
+      placeholder: keysSet[key] ? "saved: type to replace" : "the device's local key" });
+    keyInput.addEventListener("change", async () => {
+      if (!keyInput.value) return;
+      try { await post("/api/env", { key, value: keyInput.value }); keysSet[key] = true; keyInput.value = ""; keyInput.placeholder = "saved: type to replace"; ctx.saved(); ctx.say(""); } catch (e) { ctx.say(`Local key: ${e.message}`); }
+    });
+    return [choice("Kind", ["light", "plug"], info.kind || "plug", (v) => op("update_light", { network: net, name, field: "kind", value: v })),
+      field("Device ID", info.device_id || "", (v) => op("update_light", { network: net, name, field: "device_id", value: v }), "from the Tuya wizard or the scan"),
+      choice("Protocol version", ["3.3", "3.4", "3.5", "3.1"], info.version || "3.3", (v) => op("update_light", { network: net, name, field: "version", value: v })),
+      h("label", { class: "field-col" }, h("span", { class: "dim field-label" }, "Local key (kept in .env, never shown)"), keyInput),
+      scan, found];
+  }
+
   function lightBlock(net, name, info, allNets) {
     const id = `${net}/${name}`, expanded = open.has(id);
     const sub = info.ip ? `${(info.type || "wiz").toUpperCase()} - ${info.ip}` : (info.type || "wiz").toUpperCase();
@@ -112,9 +152,10 @@ export function lightsTab(page) {
     const body = h("div", { class: "dev-light-body", hidden: !expanded },
       field("Name", name, (v) => { open.delete(id); open.add(`${net}/${v.trim().toLowerCase().replace(/ /g, "_")}`); op("update_light", { network: net, name, field: "name", value: v }); }),
       choice("WiFi Network", allNets, net, (to) => op("move_light", { network: net, name, to })),
-      choice("Type", ["wiz", "tapo"], info.type || "wiz", (v) => op("update_light", { network: net, name, field: "type", value: v })),
+      choice("Type", ["wiz", "tapo", "tuya"], info.type || "wiz", (v) => op("update_light", { network: net, name, field: "type", value: v })),
       field("IP Address", info.ip || "", (v) => op("update_light", { network: net, name, field: "ip", value: v }), "192.168.1.100"),
       field("MAC Address", info.mac || "", (v) => op("update_light", { network: net, name, field: "mac", value: v }), "aa:bb:cc:dd:ee:ff"),
+      ...(info.type === "tuya" ? tuyaFields(net, name, info) : []),
       confirmButton("Remove Light", () => op("remove_light", { network: net, name })));
     return h("div", { class: "dev-light" }, head, body);
   }

@@ -87,6 +87,19 @@ async def _run(entry, key, op, attempts: int, factory=None):
             await asyncio.sleep(random.uniform(*JITTER))
 
 
+def scan(scanner: Optional[Callable] = None, seconds: int = 12) -> list:
+    """Tuya devices answering on the LAN (UDP broadcast, no keys needed): [{ip, id, version}], sorted by ip. Blocking for about `seconds`:
+    call it from a thread. The local key is never in the broadcast, so it is still typed in (see smart_devices_plan.md)."""
+    if scanner is None:
+        if tinytuya is None:
+            raise TuyaError("tinytuya is not installed.")
+        scanner = tinytuya.deviceScan
+    found = scanner(verbose=False, maxretry=seconds, color=False, poll=False) or {}
+    out = [{"ip": str(d.get("ip") or ip), "id": str(d.get("gwId") or d.get("id") or ""), "version": str(d.get("version") or "")}
+           for ip, d in found.items() if isinstance(d, dict)]
+    return sorted((d for d in out if d["id"]), key=lambda d: tuple(int(p) if p.isdigit() else 0 for p in d["ip"].split(".")))
+
+
 async def get_power(entry: Dict[str, Any], key: str, factory=None) -> bool:
     """Whether the plug is on."""
     return await _run(entry, key, _read, 2, factory)

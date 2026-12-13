@@ -3,6 +3,7 @@
 import { bridge } from "./bridge.js";
 import { h, icon } from "./ui.js";
 import { pickerSpot } from "./picker-spot.js";
+import { openScheduleEditor } from "./schedule-editor.js";
 import { mergeSwatches, swatchCommand, wheelColour, knobOffset, rgbToHsv, liveSender, isWhiteLight, modeAfter, valueOf, colourCommand, keepValue } from "./swatch-model.js";
 
 const PALETTE = [["red", [255, 0, 0]], ["orange", [255, 165, 0]], ["yellow", [255, 255, 0]], ["green", [0, 255, 0]],
@@ -55,9 +56,10 @@ export const lightsWindow = {
     body.append(h("div", { class: "mod" },
       h("div", { class: "mod-head" }, h("div", {}, h("div", { class: "mod-title" }, "Lights", count), net), refresh), list, allOff));
 
-    let lights = [], picker = null, wheel = null;
+    let lights = [], picker = null, wheel = null, sched = null;
+    const closeSched = () => { sched?.close(); sched = null; };
     const closeWheel = () => { wheel?.el.remove(); wheel = null; };
-    const closePicker = () => { closeWheel(); picker?.el.remove(); picker = null; };
+    const closePicker = () => { closeWheel(); closeSched(); picker?.el.remove(); picker = null; };
     loadSwatches();
 
     function row(l) {
@@ -74,8 +76,10 @@ export const lightsWindow = {
         onclick: () => { bridge.act("light.set", { action: "toggle", light_target: t, silent: true }); l.is_on = !l.is_on; render(); } }, h("i"));
       const rm = h("button", { class: "bare", title: "Remove light", "aria-label": "Remove " + l.name,
         onclick: () => { bridge.act("system.discovery", { action: "intent_remove_light", target_str: t }); lights = lights.filter(x => x !== l); render(); } }, icon("close.svg", { size: 12 }));
+      const clock = h("button", { class: "bare sched-btn", title: "Schedule", "aria-label": "Schedule " + l.name, "aria-haspopup": "dialog",
+        onclick: (e) => { const same = sched?.name === l.name; closePicker(); if (!same) { sched = { ...openScheduleEditor(l, e.currentTarget), name: l.name }; } } }, icon("schedule.svg", { size: 14 }));
       return h("div", { class: "mod-row" + (off ? " offline" : "") }, disc,
-        h("div", { class: "mod-main" }, h("div", { class: "mod-name" }, l.name), h("div", { class: "dim" }, (off ? "Offline" : l.is_on == null ? "Not responding…" : l.is_on ? "On" : "Off") + (l.kind === "plug" ? " · Plug" : ""))), sw, rm);
+        h("div", { class: "mod-main" }, h("div", { class: "mod-name" }, l.name), h("div", { class: "dim" }, (off ? "Offline" : l.is_on == null ? "Not responding…" : l.is_on ? "On" : "Off") + (l.kind === "plug" ? " · Plug" : ""))), clock, sw, rm);
     }
 
     function render() {
@@ -189,8 +193,9 @@ export const lightsWindow = {
     const away = (e) => {
       if (wheel && !wheel.el.contains(e.target)) closeWheel();             // the wheel closes on any click outside it; the picker may stay
       if (picker && !picker.el.contains(e.target) && !(wheel?.el.contains(e.target)) && !e.target.closest(".disc.pick")) closePicker();
+      if (sched && !sched.el.contains(e.target) && !e.target.closest(".sched-btn")) closeSched();
     };
-    const escape = (e) => { if (e.key === "Escape" && (wheel || picker)) { wheel ? closeWheel() : closePicker(); } };
+    const escape = (e) => { if (e.key === "Escape" && (wheel || picker || sched)) { wheel ? closeWheel() : sched ? closeSched() : closePicker(); } };
     document.addEventListener("pointerdown", away);
     document.addEventListener("keydown", escape);
 
@@ -200,6 +205,6 @@ export const lightsWindow = {
       lights = d.lights || []; render();
     });
     bridge.act("light.set", { action: "refresh_lights", light_target: "all" });     // fresh status when the window opens
-    return { onClose() { off(); closePicker(); document.removeEventListener("pointerdown", away); document.removeEventListener("keydown", escape); } };
+    return { onClose() { off(); closePicker(); closeSched(); document.removeEventListener("pointerdown", away); document.removeEventListener("keydown", escape); } };
   },
 };

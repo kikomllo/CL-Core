@@ -26,3 +26,20 @@ button.disc:disabled { cursor: default; }
 .pk-slider { display: flex; flex-direction: column; gap: calc(6 * var(--u)); } .pk-cap { display: flex; justify-content: space-between; letter-spacing: 1px; font-size: var(--f-tiny); }
 .pk-slider .slider { width: 100%; height: calc(5 * var(--u)); }
 .pk-slider.locked { opacity: .45; } .pk-slider.locked .slider { cursor: not-allowed; }
+
+/* the schedule editor (clock button on a light's row): a wider popover, one card per rule */
+.sched-pop { width: calc(320 * var(--u)); max-height: 70vh; overflow-y: auto; }
+.sched-list { display: flex; flex-direction: column; gap: calc(10 * var(--u)); }
+.sched-rule { display: flex; flex-direction: column; gap: calc(8 * var(--u)); padding-bottom: calc(10 * var(--u)); border-bottom: 1px solid var(--divider); }
+.sched-rule.off { opacity: .55; }
+.sched-top { display: flex; align-items: center; gap: calc(8 * var(--u)); }
+.sched-time { flex: 0 0 auto; width: calc(92 * var(--u)); color-scheme: dark; text-align: center; padding: 0 calc(6 * var(--u)); }
+.sched-action { flex: 1 1 auto; color-scheme: dark; }
+.sched-days { display: flex; gap: calc(4 * var(--u)); }
+.sched-day { flex: 1 1 0; height: calc(26 * var(--u)); border-radius: 999px; border: 1px solid var(--divider); background: transparent; color: var(--text-dim); font-weight: 700; cursor: pointer; }
+.sched-day.on { background: var(--accent); color: #000; border-color: var(--accent); }
+.sched-extra { display: flex; gap: calc(10 * var(--u)); }
+.sched-f { display: flex; flex-direction: column; gap: calc(4 * var(--u)); flex: 1 1 0; font-size: var(--f-tiny); }
+.sched-num { flex: none; width: 100%; color-scheme: dark; }
+.sched-shared, .sched-status { font-size: var(--f-tiny); }
+.sched-btn { opacity: .75; } .sched-btn:hover { opacity: 1; }

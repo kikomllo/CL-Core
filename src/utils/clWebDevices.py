@@ -17,13 +17,18 @@ from dotenv import dotenv_values, set_key
 
 ENV_PUBLIC = ("LIGHT_TYPE", "LIGHT_IP", "LIGHT_MAC", "TAPO_EMAIL", "SPOTIPY_CLIENT_ID", "SPOTIPY_REDIRECT_URI")
 ENV_SECRET = ("TAPO_PASSWORD", "SPOTIPY_CLIENT_SECRET")
-LIGHT_TYPES = ("wiz", "tapo")
+LIGHT_TYPES = ("wiz", "tapo", "tuya")
+LIGHT_KINDS = ("light", "plug")                 # a plug is on/off only and never part of "all lights"
+TUYA_VERSIONS = ("3.1", "3.3", "3.4", "3.5")
 DEFAULT_LIGHT = {"ip": "192.168.1.100", "mac": "", "type": "wiz"}            # what the Qt widget gives a new light
 MAX_VALUE = 300
 
 _PLAIN = re.compile(r"^[^\x00-\x1f\x7f]*$")
 _MAC = re.compile(r"^([0-9A-Fa-f]{2}[:\-]?){5}[0-9A-Fa-f]{2}$")
 _LIGHT_NAME = re.compile(r"^[a-z0-9_\-]{1,40}$")
+_TUYA_ID = re.compile(r"^[A-Za-z0-9]{10,40}$")
+_TUYA_KEY_ENV = re.compile(r"^TUYA_KEY_[A-Z0-9_\-]{1,40}$")        # clControl.tuya_key: TUYA_KEY_<NAME upper-cased, spaces as _>
+_TUYA_KEY = re.compile(r"^[\x21-\x7e]{8,64}$")                      # the local key: printable, no spaces (the wizard's keys are 16 characters)
 
 
 class BadValue(ValueError):
@@ -39,6 +44,11 @@ def _plain(value: Any, what: str, limit: int = MAX_VALUE) -> str:
 # ---------------------------------------------------------------- .env
 def check_env(key: str, value: Any) -> str:
     """The value to store for an allow-listed `.env` key, or BadValue."""
+    if _TUYA_KEY_ENV.match(str(key)):                         # one plug's local key: write-only like the other secrets; empty removes it
+        value = _plain(value, key)
+        if value and not _TUYA_KEY.match(value):
+            raise BadValue("a Tuya local key is 8-64 visible characters without spaces")
+        return value
     if key not in ENV_PUBLIC and key not in ENV_SECRET:
         raise BadValue(f"unknown setting {key!r}")
     value = _plain(value, key)
@@ -62,7 +72,9 @@ def env_snapshot(path: str) -> Dict[str, Any]:
         file_values = dotenv_values(path)
     except OSError:
         file_values = {}
-    return {"values": {k: file_values.get(k) or "" for k in ENV_PUBLIC}, "secrets": {k: bool(file_values.get(k)) for k in ENV_SECRET}}
+    secrets = {k: bool(file_values.get(k)) for k in ENV_SECRET}
+    secrets.update({k: bool(v) for k, v in file_values.items() if _TUYA_KEY_ENV.match(k)})        # which plugs have a key; never the key
+    return {"values": {k: file_values.get(k) or "" for k in ENV_PUBLIC}, "secrets": secrets}
 
 
 def apply_env(path: str, key: str, value: Any) -> Dict[str, Any]:
@@ -72,7 +84,7 @@ def apply_env(path: str, key: str, value: Any) -> Dict[str, Any]:
     if not os.path.exists(path):
         open(path, "a", encoding="utf-8").close()
     set_key(path, key, value)
-    secret = key in ENV_SECRET
+    secret = key in ENV_SECRET or bool(_TUYA_KEY_ENV.match(key))
     return {"key": key, "secret": secret, "set": bool(value), **({} if secret else {"value": value})}
 
 
@@ -103,6 +115,12 @@ def _field(field: str, value: Any) -> str:
             raise BadValue("ip must be an IP address")
     if field == "mac" and value and not _MAC.match(value):
         raise BadValue("mac must be a MAC address like aa:bb:cc:dd:ee:ff")
+    if field == "kind" and value not in LIGHT_KINDS:
+        raise BadValue(f"kind must be one of {', '.join(LIGHT_KINDS)}")
+    if field == "device_id" and value and not _TUYA_ID.match(value):
+        raise BadValue("device_id is the Tuya device id: 10-40 letters and digits")
+    if field == "version" and value and value not in TUYA_VERSIONS:
+        raise BadValue(f"version must be one of {', '.join(TUYA_VERSIONS)}")
     return value
 
 
@@ -164,8 +182,14 @@ def apply_device_op(loader, op: str, args: Dict[str, Any]) -> Dict[str, Any]:
                     raise BadValue(f"{new!r} already exists on this network")
                 renamed = {(new if k == name else k): v for k, v in lights.items()}      # keeps the order
                 lights.clear(); lights.update(renamed)
-            elif field in ("type", "ip", "mac"):
-                lights[name][field] = _field(field, get("value"))
+            elif field in ("type", "ip", "mac", "kind", "device_id", "version"):
+                value = _field(field, get("value"))
+                if value or field in ("type", "ip", "mac"):
+                    lights[name][field] = value
+                else:
+                    lights[name].pop(field, None)               # an emptied Tuya-only field is removed, not kept as ""
+                if field == "type" and value == "tuya":
+                    lights[name].setdefault("kind", "plug")      # what a Tuya device is here: the heater plug
             else:
                 raise BadValue(f"unknown field {field!r}")
         elif op == "move_light":

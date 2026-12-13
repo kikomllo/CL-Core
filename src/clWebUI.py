@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.join(ROOT, "src", "utils"))
 
 from utils.clActionRouter import ActionRouter  # noqa: E402
 from utils.clConfigLoader import ConfigLoader  # noqa: E402
-from utils import clAutostart, clBeacon, clLogTail, clWebDevices, clWebSettings  # noqa: E402
+from utils import clAutostart, clBeacon, clLogTail, clTuya, clWebDevices, clWebSettings  # noqa: E402
 import clSkin  # noqa: E402
 from utils import clWebCss  # noqa: E402
 
@@ -289,6 +289,19 @@ async def devices_post(request):
     return web.json_response(snapshot)
 
 
+async def tuya_scan(request):
+    """The Tuya devices on the LAN (ip, id, version) for the Lights tab's Scan button. A UDP broadcast: it takes ~12 s, so only a
+    same-origin page may ask (the same guard as a write)."""
+    refused = _write_guard(request)
+    if refused:
+        return refused
+    try:
+        found = await asyncio.wait_for(asyncio.to_thread(clTuya.scan), 30)
+    except (clTuya.TuyaError, asyncio.TimeoutError, OSError) as e:
+        return web.json_response({"error": str(e) or "the scan did not finish"}, status=502)
+    return web.json_response({"devices": found})
+
+
 async def env_get(request):
     """The .env settings the Lights and Spotify tabs edit. Secrets are reported only as set / not set, never sent."""
     return web.json_response(await asyncio.to_thread(clWebDevices.env_snapshot, ENV_PATH))
@@ -403,6 +416,7 @@ def build_app(loop):
     app.router.add_get("/api/pairing-info", pairing_info)
     app.router.add_get("/api/devices", devices_get)
     app.router.add_post("/api/devices", devices_post)
+    app.router.add_post("/api/tuya-scan", tuya_scan)
     app.router.add_get("/api/env", env_get)
     app.router.add_post("/api/env", env_post)
     app.router.add_get("/api/log", log_get)
