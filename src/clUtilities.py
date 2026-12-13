@@ -19,6 +19,7 @@ if sys.platform == 'win32':
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..' if 'src' in __file__ else 'src'))
 from utils.clLogging import setup_logging
 from utils import clCalendarEvents as calendar_events
+from utils import clTodoMd as todo_md
 setup_logging('CLUTILITIES')
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -28,6 +29,8 @@ TODOS_DIR = os.path.join(BASE_DIR, "..", "data", "todos")
 NOTES_DIR = os.path.join(BASE_DIR, "..", "data", "notes")
 EVENTS_DIR = os.path.join(BASE_DIR, "..", "data", "events")
 SCRATCH_DIR = os.path.join(BASE_DIR, "..", "data", "scratch")
+TODO_MD_PATH = os.path.join(BASE_DIR, "..", "docs", "todo.md")          # the project tracker, shown in the To-Do window as the "CL-Core" list
+TODO_MD_POLL_S = 2
 
 os.makedirs(ALARMS_DIR, exist_ok=True)
 os.makedirs(REMINDERS_DIR, exist_ok=True)
@@ -38,6 +41,8 @@ os.makedirs(EVENTS_DIR, exist_ok=True)
 class JarvisUtilities:
     def __init__(self):
         self.mqtt_client = None
+        self.todo_md_path = TODO_MD_PATH
+        self._todo_md_stamp = None
 
     def schedule_systemd_timer(self, unit_prefix: str, script_name: str, item_id: str, scheduled_time: datetime):
         time_str = scheduled_time.strftime('%Y-%m-%d %H:%M:%S')
@@ -148,6 +153,7 @@ class JarvisUtilities:
     async def run(self):
         logging.info("Utilities Module Online. Listening for alarms, reminders, and todos...")
         while True:
+            watcher = None
             try:
                 async with aiomqtt.Client("localhost") as client:
                     self.mqtt_client = client
@@ -165,7 +171,8 @@ class JarvisUtilities:
                     await client.subscribe("jarvis/sys/calendar/request")
                     await client.subscribe("jarvis/sys/calendar/control")
                     await client.publish("jarvis/sys/module_ready", json.dumps({"module": "utilities"}))
-                    
+                    watcher = asyncio.create_task(self._watch_todo_md())
+
                     async for message in client.messages:
                         topic = message.topic.value
                         try:
@@ -234,6 +241,9 @@ class JarvisUtilities:
             except Exception as e:
                 logging.error(f"MQTT Error in Utilities: {e}")
                 await asyncio.sleep(5)
+            finally:
+                if watcher:
+                    watcher.cancel()
 
     # -------------------------------------------------------------------------
     # ALARM LOGIC
@@ -463,6 +473,11 @@ class JarvisUtilities:
             }))
             return
             
+        if payload.get("list_name") == todo_md.LIST_NAME:
+            self._edit_todo_md(lambda text: todo_md.add(text, task))
+            await self.handle_todo_list()
+            return
+
         todo_id = str(int(time.time()))
         todo_data = {
             "id": todo_id,
@@ -481,6 +496,9 @@ class JarvisUtilities:
 
     async def handle_todo_delete(self, todo_id):
         if not todo_id: return
+        if todo_md.is_md_id(todo_id):
+            logging.info("[TODO] The CL-Core list is docs/todo.md: a task there is not deleted from the widget (tick it, or edit the file).")
+            return await self.handle_todo_list()
         file_path = os.path.join(TODOS_DIR, f"{todo_id}.json")
         if os.path.exists(file_path):
             self._trash_todo(file_path, str(todo_id))
@@ -513,6 +531,10 @@ class JarvisUtilities:
 
     async def handle_todo_complete(self, todo_id, completed=True):
         if not todo_id: return
+        if todo_md.is_md_id(todo_id):
+            if completed:                               # un-ticking has nowhere to go back to: a done task is in "Done recently" for good
+                self._edit_todo_md(lambda text: todo_md.complete(text, str(todo_id)))
+            return await self.handle_todo_list()
         file_path = os.path.join(TODOS_DIR, f"{todo_id}.json")
         if os.path.exists(file_path):
             try:
@@ -532,6 +554,51 @@ class JarvisUtilities:
         if (payload or {}).get("source") != "ui":
             await self.mqtt_client.publish("jarvis/sys/ui_control", json.dumps({"action": "show_todo"}))
 
+    # docs/todo.md as the "CL-Core" list (the text rules are in utils/clTodoMd.py)
+    def _read_todo_md(self):
+        try:
+            with open(self.todo_md_path, "r", encoding="utf-8", newline="") as f:
+                return f.read()
+        except OSError:
+            return None
+
+    def _todo_md_open(self):
+        text = self._read_todo_md()
+        return todo_md.parse_open(text) if text is not None else []
+
+    def _edit_todo_md(self, change) -> bool:
+        """Read the file, apply `change(text) -> new text or None`, write it back whole (temp file + replace, so an editor never sees half)."""
+        text = self._read_todo_md()
+        new = change(text) if text is not None else None
+        if new is None or new == text:
+            return False
+        tmp = f"{self.todo_md_path}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8", newline="") as f:
+                f.write(new)
+            os.replace(tmp, self.todo_md_path)
+        except OSError as e:
+            logging.error(f"Could not write docs/todo.md ({e}).")
+            return False
+        self._todo_md_stamp = self._todo_md_mtime()
+        return True
+
+    def _todo_md_mtime(self):
+        try:
+            return os.stat(self.todo_md_path).st_mtime_ns
+        except OSError:
+            return None
+
+    async def _watch_todo_md(self):
+        """The file is edited outside the widget too (by hand, by Claude Code): publish the list again when it changes."""
+        self._todo_md_stamp = self._todo_md_mtime()
+        while True:
+            await asyncio.sleep(TODO_MD_POLL_S)
+            stamp = self._todo_md_mtime()
+            if stamp != self._todo_md_stamp:
+                self._todo_md_stamp = stamp
+                await self.handle_todo_list()
+
     async def handle_todo_list(self):
         todos = []
         for file in os.listdir(TODOS_DIR):
@@ -543,7 +610,8 @@ class JarvisUtilities:
                 
         # Sort by uncompleted first, then by time created
         todos.sort(key=lambda x: (x.get('completed', False), x.get('time_created', '')))
-        
+        todos += [{k: v for k, v in t.items() if k != "line"} | {"completed": False} for t in self._todo_md_open()]
+
         await self.mqtt_client.publish("jarvis/sys/todo/status", json.dumps({
             "status": "success",
             "todos": todos

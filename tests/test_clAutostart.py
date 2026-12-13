@@ -152,3 +152,36 @@ class TestWindowsStartupInterpreter:
         with patch.object(clAutostart, "CURRENT_OS", "Windows"), patch.object(clAutostart.subprocess, "run", fake_run):
             clAutostart.set_enabled(True, startup_dir, root=str(tmp_path))
         assert f"TargetPath = '{scripts / 'pythonw.exe'}'" in calls[0][-1]
+
+
+class TestRefreshAtBoot:
+    """A login entry the user turned on follows the repo when it moved; one that is off is never created."""
+
+    def test_an_entry_for_another_folder_is_rewritten_on_linux(self, startup_dir, tmp_path):
+        old, new = tmp_path / "old", tmp_path / "new"
+        with patch.object(clAutostart, "CURRENT_OS", "Linux"):
+            clAutostart.set_enabled(True, startup_dir, root=str(old))
+            assert clAutostart.is_stale(startup_dir, root=str(new))
+            assert clAutostart.refresh(startup_dir, root=str(new)) is True
+            with open(clAutostart.entry_path(startup_dir), encoding="utf-8") as f:
+                assert f"Path={new}" in f.read()
+            assert clAutostart.refresh(startup_dir, root=str(new)) is False        # up to date now: left alone
+
+    def test_nothing_is_created_when_it_was_never_enabled(self, startup_dir, tmp_path):
+        with patch.object(clAutostart, "CURRENT_OS", "Linux"):
+            assert clAutostart.refresh(startup_dir, root=str(tmp_path)) is False
+            assert not clAutostart.is_enabled(startup_dir)
+
+    def test_a_windows_shortcut_is_stale_when_its_target_or_folder_differs(self, startup_dir, tmp_path):
+        os.makedirs(startup_dir)
+        open(clAutostart.entry_path(startup_dir), "w").close()
+        python = clAutostart._startup_python(str(tmp_path))
+        with patch.object(clAutostart, "CURRENT_OS", "Windows"):
+            for read, stale in [((python, str(tmp_path)), False), ((python, str(tmp_path / "x")), True),
+                                (("C:/other/python.exe", str(tmp_path)), True), (None, False)]:
+                with patch.object(clAutostart, "_read_windows_shortcut", return_value=read):
+                    assert clAutostart.is_stale(startup_dir, root=str(tmp_path)) is stale
+
+    def test_a_failed_rewrite_never_raises(self, startup_dir, tmp_path):
+        with patch.object(clAutostart, "is_stale", return_value=True), patch.object(clAutostart, "set_enabled", side_effect=OSError("no")):
+            assert clAutostart.refresh(startup_dir, root=str(tmp_path)) is False

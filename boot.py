@@ -144,6 +144,17 @@ def _ensure_desktop_shell(is_windows: bool) -> None:
 HIDDEN_ENV = "JARVIS_HIDDEN"
 
 
+def _refresh_login_entry() -> None:
+    """Start on login stores absolute paths: when the repo was moved, an entry the user turned on is rewritten to point here (best-effort)."""
+    try:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src", "utils"))
+        import clAutostart
+        if clAutostart.refresh():
+            print("[BOOT] The Start-on-login entry pointed somewhere else; it now points at this folder.")
+    except Exception as e:
+        print(f"[BOOT] Could not check the Start-on-login entry: {e}")
+
+
 def should_run_hidden(argv, env, is_windows):
     """On Windows the ecosystem runs without a console window unless `--console` is given (the supervisor and every service
     would otherwise live inside the window boot.py was started from, and closing it killed them all). The user opens a
@@ -207,6 +218,7 @@ def main():
         _ensure_linux_system_packages()
     _ensure_claude_cli(is_windows)
     _ensure_desktop_shell(is_windows)
+    _refresh_login_entry()
 
     # 2. Check for dependencies update
     req_file = "requirements.txt"

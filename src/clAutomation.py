@@ -2,9 +2,11 @@
 Automation engine: reacts to events from other services and asks actuators to do things. It only
 ever talks over MQTT -- it listens to the presence monitor and publishes ActionRouter actions.
 
-Today it has one rule, "presence lights": when the paired device arrives in the evening the chosen
-lights come on, and when it leaves they go off after a short delay. Settings live in
-config/core.json -> settings.automation_settings (edited in the dashboard's Presence tab).
+Two kinds of rule. "Presence lights": when the paired device arrives in the evening the chosen
+lights come on, and when it leaves they go off after a short delay. "Schedules": a device (a light or
+the heater plug) is switched at a time on chosen weekdays; a plug that a schedule turns on is always
+switched off again after max_on_minutes (the heater fail-safe, kept in data/automation_state.json so a
+restart cannot forget it). Settings live in config/core.json -> settings.automation_settings.
 """
 import asyncio
 import json
@@ -24,9 +26,12 @@ if sys.platform == 'win32':
 
 import aiomqtt
 from utils.clActionRouter import ActionRouter
+from utils.clSchedule import DAYS, DEFAULT_GRACE_MIN, MAX_ON_CAP_MIN, clean_list, clean_schedule
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 CORE_JSON = os.path.join(REPO_ROOT, "config", "core.json")
+DEVICES_JSON = os.path.join(REPO_ROOT, "config", "devices.json")
+STATE_JSON = os.path.join(REPO_ROOT, "data", "automation_state.json")
 
 PRESENCE_TOPIC = "jarvis/sys/presence"
 EVENT_TOPIC = "jarvis/sys/presence/event"
@@ -34,9 +39,13 @@ FEEDBACK_TOPIC = "jarvis/feedback"
 
 RETRY_DELAY_S = 5
 MAX_ATTEMPTS = 3  # the first send plus two retries
+SETTINGS_REFRESH_S = 5            # the schedules are looked at every second, core.json is re-read this often
+DEFAULT_MAX_ON_MIN = 120          # a plug switched on by a schedule goes off again after this long unless the rule says otherwise
 
 DEFAULT_SETTINGS = {
     "enabled": True,
+    "schedules_enabled": True,  # per machine: turn it off on the one that should not fire them
+    "schedules": [],
     "evening_start_hour": 19,   # lights only come on from this hour...
     "evening_end_hour": 7,      # ...until this one
     "presence_lights": {
@@ -46,6 +55,18 @@ DEFAULT_SETTINGS = {
         "leave_delay_s": 5,    # extra wait after the monitor reports you left
     },
 }
+
+
+def plug_names(devices_path: str = DEVICES_JSON) -> set:
+    """Names (lower case) of the devices marked kind "plug" in any network of devices.json: they get the max-on fail-safe."""
+    try:
+        with open(devices_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return set()
+    groups = list((data.get("networks") or {}).values()) + [data.get("lights") or {}]
+    return {str(name).lower() for group in groups if isinstance(group, dict)
+            for name, dev in group.items() if isinstance(dev, dict) and str(dev.get("kind", "light")).lower() == "plug"}
 
 
 def load_settings(core_path: str = CORE_JSON) -> dict:
@@ -59,7 +80,7 @@ def load_settings(core_path: str = CORE_JSON) -> dict:
     if not isinstance(overrides, dict):
         overrides = {}
     merged = json.loads(json.dumps(DEFAULT_SETTINGS))
-    for key in ("enabled",):
+    for key in ("enabled", "schedules_enabled"):
         if isinstance(overrides.get(key), bool):
             merged[key] = overrides[key]
     followup = core.get("settings", {}).get("followup_settings", {})
@@ -68,6 +89,7 @@ def load_settings(core_path: str = CORE_JSON) -> dict:
             if isinstance(source.get(key), int) and not isinstance(source.get(key), bool):
                 merged[key] = source[key]
                 break
+    merged["schedules"] = clean_list(overrides.get("schedules"))
     rule = overrides.get("presence_lights", {})
     if isinstance(rule, dict):
         target = merged["presence_lights"]
@@ -93,9 +115,18 @@ class AutomationEngine:
     """Pure rule logic: feed it events and clock ticks, drain the actions it wants performed."""
 
     def __init__(self, settings_loader: Callable[[], dict] = load_settings,
-                 clock: Callable[[], float] = time.time):
-        self.load_settings = settings_loader
+                 clock: Callable[[], float] = time.time,
+                 state_path: Optional[str] = None,
+                 plug_checker: Callable[[], set] = plug_names):
+        self._load_settings = settings_loader
+        self._settings_cache: Optional[dict] = None
+        self._settings_at = 0.0
         self.clock = clock
+        self.state_path = state_path
+        self.plug_checker = plug_checker
+        state = self._read_state()
+        self._last_fired: Dict[str, str] = state["last_fired"]       # schedule id -> "<date>@<minute of day>" it last fired or was skipped at
+        self._off_due: Dict[str, float] = state["off_due"]           # device -> when its max-on "off" is due
         self.home: Optional[bool] = None
         self._leave_at: Optional[float] = None
         self.outbox: List[Tuple[str, dict]] = []
@@ -103,6 +134,40 @@ class AutomationEngine:
         # gets retried instead of silently never happening. Keyed by light name.
         self._pending: Dict[str, dict] = {}
         self._retry_at: Dict[str, float] = {}
+
+    def load_settings(self) -> dict:
+        """The settings, re-read from disk at most every SETTINGS_REFRESH_S (the ticker runs every second)."""
+        now = self.clock()
+        if self._settings_cache is None or now - self._settings_at >= SETTINGS_REFRESH_S or now < self._settings_at:
+            self._settings_cache, self._settings_at = self._load_settings(), now
+        return self._settings_cache
+
+    def _read_state(self) -> dict:
+        state = {"last_fired": {}, "off_due": {}}
+        try:
+            with open(self.state_path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+        except (OSError, ValueError, TypeError):
+            return state
+        if isinstance(raw, dict):
+            if isinstance(raw.get("last_fired"), dict):
+                state["last_fired"] = {str(k): str(v) for k, v in raw["last_fired"].items()}
+            if isinstance(raw.get("off_due"), dict):
+                state["off_due"] = {str(k): float(v) for k, v in raw["off_due"].items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+        return state
+
+    def _save_state(self):
+        """What must survive a restart: which schedules fired today and which switched-on devices still owe an "off"."""
+        if not self.state_path:
+            return
+        try:
+            os.makedirs(os.path.dirname(self.state_path), exist_ok=True)
+            tmp = f"{self.state_path}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"last_fired": self._last_fired, "off_due": self._off_due}, f)
+            os.replace(tmp, self.state_path)
+        except OSError as e:
+            logging.warning(f"[AUTOMATION] Could not save {self.state_path}: {e}")
 
     def drain(self) -> List[Tuple[str, dict]]:
         actions, self.outbox = self.outbox, []
@@ -113,10 +178,11 @@ class AutomationEngine:
             self._dispatch_light(name, action)
         logging.info(f"[AUTOMATION] Lights {action}: {', '.join(settings['presence_lights']['lights'])}.")
 
-    def _dispatch_light(self, name: str, action: str):
-        """A fresh command (not a retry of one already in flight): resets the attempt count."""
-        self.outbox.append(("light.set", {"action": action, "light_target": name, "silent": True}))
-        self._pending[name] = {"action": action, "attempts": 1}
+    def _dispatch_light(self, name: str, action: str, extra: Optional[dict] = None):
+        """A fresh command (not a retry of one already in flight): resets the attempt count. `extra` (colour, brightness) rides along, retries too."""
+        extra = extra or {}
+        self.outbox.append(("light.set", {"action": action, "light_target": name, "silent": True, **extra}))
+        self._pending[name] = {"action": action, "attempts": 1, "extra": extra}
         self._retry_at.pop(name, None)
 
     def on_light_feedback(self, target: str, action_cmd: str, status: str, now: Optional[float] = None):
@@ -175,9 +241,10 @@ class AutomationEngine:
                     continue
                 pending["attempts"] += 1
                 self.outbox.append(("light.set", {"action": pending["action"], "light_target": name,
-                                                   "silent": True}))
+                                                   "silent": True, **pending.get("extra", {})}))
                 logging.info(f"[AUTOMATION] Retrying '{name}' {pending['action']} "
                              f"(attempt {pending['attempts']}/{MAX_ATTEMPTS}).")
+        self._tick_schedules(now)
         if self._leave_at is None or now < self._leave_at:
             return
         self._leave_at = None
@@ -186,9 +253,53 @@ class AutomationEngine:
             self._lights("off", settings)
 
 
+    # ---- schedules -------------------------------------------------------------------------------------------------
+    def _tick_schedules(self, now: float):
+        for name, due in list(self._off_due.items()):             # the heater fail-safe: due now, or already past when we were off
+            if now >= due:
+                del self._off_due[name]
+                self._dispatch_light(name, "off")
+                logging.warning(f"[AUTOMATION] '{name}' was on for its maximum time: switching it off.")
+                self._save_state()
+        settings = self.load_settings()
+        if not (settings["enabled"] and settings["schedules_enabled"]):
+            return
+        moment = datetime.fromtimestamp(now)
+        today = moment.date().isoformat()
+        if any(not mark.startswith(today) for mark in self._last_fired.values()):      # a new day: yesterday's "already fired" marks are done with
+            self._last_fired = {k: v for k, v in self._last_fired.items() if v.startswith(today)}
+        for rule in settings["schedules"]:
+            if not rule["enabled"] or DAYS[moment.weekday()] not in rule["days"] or self._last_fired.get(rule["id"]) == f"{today}@{rule['minute']}":
+                continue
+            late_s = now - datetime.combine(moment.date(), datetime.min.time()).replace(hour=rule["minute"] // 60, minute=rule["minute"] % 60).timestamp()
+            if late_s < 0:
+                continue
+            # Fired or skipped: either way not again today AT THIS TIME. The mark carries the time, so editing a rule's time (a rule just made at 07:00
+            # is "missed" at once, then set to a time still ahead) makes it a new schedule for today instead of staying skipped.
+            self._last_fired[rule["id"]] = f"{today}@{rule['minute']}"
+            if late_s > rule["grace_minutes"] * 60:
+                logging.info(f"[AUTOMATION] Schedule '{rule['id']}' was missed by {int(late_s // 60)} min: skipped.")
+                self._save_state()
+                continue
+            self._fire_schedule(rule, now)
+            self._save_state()
+
+    def _fire_schedule(self, rule: dict, now: float):
+        plugs = self.plug_checker()
+        extra = {k: rule[k] for k in ("color", "lum") if rule[k] is not None} if rule["action"] == "on" else {}
+        for name in rule["targets"]:
+            is_plug = name.lower().replace(" ", "_") in plugs or name.lower() in plugs
+            self._dispatch_light(name, rule["action"], {} if is_plug else extra)
+            if rule["action"] == "off":
+                self._off_due.pop(name, None)                       # an explicit "off" cancels the pending max-on one
+            elif is_plug or rule["max_on_minutes"]:
+                self._off_due[name] = now + (rule["max_on_minutes"] or DEFAULT_MAX_ON_MIN) * 60
+        logging.info(f"[AUTOMATION] Schedule '{rule['id']}': {rule['action']} {', '.join(rule['targets'])}.")
+
+
 class AutomationService:
     def __init__(self, engine: Optional[AutomationEngine] = None):
-        self.engine = engine or AutomationEngine()
+        self.engine = engine or AutomationEngine(state_path=STATE_JSON)
         self.router = ActionRouter()
 
     async def _flush(self, client):

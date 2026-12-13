@@ -111,3 +111,47 @@ def set_enabled(enabled: bool, startup_dir: str = None, root: str = REPO_ROOT) -
         with open(path, "w", encoding="utf-8") as f:
             f.write(desktop_entry(root, _venv_python(root)))
     return True
+
+
+def _read_windows_shortcut(link: str):
+    """(TargetPath, WorkingDirectory) of a .lnk, or None when it cannot be read."""
+    script = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut('" + link.replace("'", "''") + "'); "
+              "$s.TargetPath; $s.WorkingDirectory")
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True,
+                             timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = out.stdout.splitlines()
+    return (lines[0].strip(), lines[1].strip()) if out.returncode == 0 and len(lines) >= 2 else None
+
+
+def _same_path(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+
+def is_stale(startup_dir: str = None, root: str = REPO_ROOT) -> bool:
+    """An enabled entry that no longer points at this checkout's venv and folder (the repo was moved or the venv was rebuilt elsewhere)."""
+    path = entry_path(startup_dir)
+    if not os.path.isfile(path):
+        return False
+    if CURRENT_OS == "Windows":
+        current = _read_windows_shortcut(path)
+        return current is not None and not (_same_path(current[0], _startup_python(root)) and _same_path(current[1], root))
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read() != desktop_entry(root, _venv_python(root))
+    except OSError:
+        return False
+
+
+def refresh(startup_dir: str = None, root: str = REPO_ROOT) -> bool:
+    """Called at boot: a login entry the user turned on follows the repo when it moved. Never creates one, never raises.
+    Returns whether it rewrote the entry."""
+    try:
+        if not is_stale(startup_dir, root):
+            return False
+        set_enabled(True, startup_dir, root)
+        return True
+    except OSError:
+        return False

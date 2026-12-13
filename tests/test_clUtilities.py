@@ -1,4 +1,5 @@
 import pytest
+import asyncio
 import os
 import sys
 import json
@@ -14,6 +15,7 @@ from clUtilities import JarvisUtilities
 def utilities():
     u = JarvisUtilities()
     u.mqtt_client = AsyncMock()
+    u.todo_md_path = os.path.join(os.path.dirname(__file__), "no-such-todo.md")      # never the repo's real tracker
     return u
 
 
@@ -666,3 +668,94 @@ class TestTodoRequestShowsTheList:
         assert topic == "jarvis/sys/todo/request" and payload == {"action": "list", "source": "ui"}
         topic, payload = ActionRouter().prepare("todo.list")
         assert payload == {"action": "list"}
+
+
+SAMPLE_MD = """# Tracker
+
+## Owner to-dos
+
+- [ ] **Revoke the token**: nothing needs it.
+
+## Spotify (`docs/x.md`)
+
+- [ ] **Reorder from Up Next**: playlists only.
+  - [x] sub step done
+
+## Done recently
+
+- [x] Old thing
+"""
+
+
+class TestTodoListFromTheTrackerFile:
+    """docs/todo.md is the widget's "CL-Core" list: shown, ticked and added to from the dashboard."""
+
+    @pytest.fixture
+    def tracker(self, utilities, tmp_path, mocker):
+        d = tmp_path / "todos"; d.mkdir()
+        mocker.patch("clUtilities.TODOS_DIR", str(d))
+        md = tmp_path / "todo.md"
+        md.write_text(SAMPLE_MD, encoding="utf-8")
+        utilities.todo_md_path = str(md)
+        return md
+
+    def _published(self, utilities):
+        calls = [c for c in utilities.mqtt_client.publish.call_args_list if c.args[0] == "jarvis/sys/todo/status"]
+        return json.loads(calls[-1].args[1])["todos"]
+
+    @pytest.mark.asyncio
+    async def test_open_tasks_are_listed_with_the_cl_core_list_name(self, utilities, tracker):
+        await utilities.handle_todo_list()
+        todos = self._published(utilities)
+        assert [t["task"] for t in todos] == ["Revoke the token", "Spotify: Reorder from Up Next"]
+        assert {t["list_name"] for t in todos} == {"CL-Core"}
+        assert len(todos) == 2 and all(t["id"].startswith("md-") and not t["completed"] for t in todos)
+
+    @pytest.mark.asyncio
+    async def test_ticking_moves_the_task_to_done_recently(self, utilities, tracker):
+        await utilities.handle_todo_list()
+        target = next(t for t in self._published(utilities) if t["task"].startswith("Spotify"))
+        await utilities.handle_todo_complete(target["id"], True)
+
+        text = tracker.read_text(encoding="utf-8")
+        assert "- [ ] **Reorder from Up Next**" not in text
+        done = text.split("## Done recently")[1]
+        assert done.index("- [x] **Reorder from Up Next**") < done.index("Old thing")
+        assert "  - [x] sub step done" in done                      # its sub-lines travel with it
+        assert [t["task"] for t in self._published(utilities)] == ["Revoke the token"]
+
+    @pytest.mark.asyncio
+    async def test_a_task_added_in_the_widget_goes_to_the_inbox(self, utilities, tracker):
+        await utilities.handle_todo_create({"task": "Marquee on every widget", "list_name": "CL-Core", "silent": True})
+        text = tracker.read_text(encoding="utf-8")
+        assert text.index("## Inbox") < text.index("- [ ] **Marquee on every widget**") < text.index("## Done recently")
+        assert any(t["task"] == "Marquee on every widget" for t in self._published(utilities))
+
+    @pytest.mark.asyncio
+    async def test_deleting_a_tracker_task_from_the_widget_changes_nothing(self, utilities, tracker):
+        await utilities.handle_todo_list()
+        target = self._published(utilities)[0]
+        await utilities.handle_todo_delete(target["id"])
+        assert tracker.read_text(encoding="utf-8") == SAMPLE_MD
+
+    @pytest.mark.asyncio
+    async def test_private_lists_still_live_in_data_todos(self, utilities, tracker, tmp_path):
+        await utilities.handle_todo_create({"task": "Buy milk", "list_name": "Groceries", "silent": True})
+        assert tracker.read_text(encoding="utf-8") == SAMPLE_MD
+        assert {t["list_name"] for t in (await self._list(utilities))} == {"Groceries", "CL-Core"}
+
+    async def _list(self, utilities):
+        await utilities.handle_todo_list()
+        return self._published(utilities)
+
+    @pytest.mark.asyncio
+    async def test_an_edit_made_outside_the_widget_is_published_again(self, utilities, tracker, mocker):
+        mocker.patch("clUtilities.TODO_MD_POLL_S", 0.01)
+        task = asyncio.ensure_future(utilities._watch_todo_md())
+        await asyncio.sleep(0.05)
+        before = len([c for c in utilities.mqtt_client.publish.call_args_list if c.args[0] == "jarvis/sys/todo/status"])
+        tracker.write_text(SAMPLE_MD + "\n- [ ] **Late**\n", encoding="utf-8")
+        await asyncio.sleep(0.1)
+        task.cancel()
+        after = len([c for c in utilities.mqtt_client.publish.call_args_list if c.args[0] == "jarvis/sys/todo/status"])
+        assert before == 0 and after >= 1

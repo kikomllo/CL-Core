@@ -8,6 +8,8 @@ change (silent mode, follow-ups, debug flags ...) stays with the page, exactly a
 import re
 from typing import Any, Dict, List
 
+from utils import clSchedule
+
 # key -> list of allowed strings, or bool
 SETTINGS: Dict[str, Any] = {
     "silent_mode": bool,
@@ -28,6 +30,7 @@ START_ON_LOGIN = "start_on_login"
 AUDIO_KEYS = ("audio_settings.input_device", "audio_settings.output_device")    # a device name: any short non-empty string
 WIFI_GATE_KEY, WIFI_MAC_KEY = "monitor_settings.wifi_gate_enabled", "monitor_settings.wifi_mac"
 PRESENCE_ENABLED_KEY, PRESENCE_LIGHT_PREFIX = "automation_settings.presence_lights.enabled", "automation_settings.presence_lights.light."
+SCHEDULES_KEY, SCHEDULES_ENABLED_KEY = "automation_settings.schedules", "automation_settings.schedules_enabled"
 # The colour picker's eight colour swatches, by the voice name each one has by default (config/entities.json). A swatch the user
 # changed is stored in settings.light_swatches as {name: [r, g, b]}, under the slot's default name; a slot not in there is the default.
 SWATCH_NAMES = ("red", "orange", "yellow", "green", "cyan", "blue", "purple", "hot pink")
@@ -42,7 +45,9 @@ class BadSetting(ValueError):
 
 def check(key: str, value: Any) -> Any:
     """The value to store for `key`, or BadSetting. Bools must be real booleans (a string "false" is truthy)."""
-    if key in (WIFI_GATE_KEY, PRESENCE_ENABLED_KEY) or key.startswith(PRESENCE_LIGHT_PREFIX):
+    if key == SCHEDULES_KEY:                                 # the whole list of timed on/off rules, each one valid or the write is refused
+        return check_schedules(value)
+    if key in (WIFI_GATE_KEY, PRESENCE_ENABLED_KEY, SCHEDULES_ENABLED_KEY) or key.startswith(PRESENCE_LIGHT_PREFIX):
         if key.startswith(PRESENCE_LIGHT_PREFIX) and not _LIGHT_NAME.match(key[len(PRESENCE_LIGHT_PREFIX):]):
             raise BadSetting(f"{key!r} is not a light name")
         if not isinstance(value, bool):
@@ -82,6 +87,16 @@ def check(key: str, value: Any) -> Any:
     return value
 
 
+def check_schedules(value: Any) -> List[Dict[str, Any]]:
+    """The rules to store: the list, every rule valid (a half-typed one is refused whole, never silently dropped), ids unique."""
+    if not isinstance(value, list) or len(value) > clSchedule.MAX_RULES:
+        raise BadSetting(f"schedules must be a list of at most {clSchedule.MAX_RULES} rules")
+    for i, raw in enumerate(value):
+        if clSchedule.clean_schedule(raw, i) is None:
+            raise BadSetting(f"schedule {i + 1} needs a time (HH:MM), at least one device and on or off")
+    return [clSchedule.stored(r) for r in clSchedule.clean_list(value)]
+
+
 def swatch_rgb(value: Any) -> List[int]:
     """[r, g, b] with whole numbers 0-255, or BadSetting."""
     if not isinstance(value, (list, tuple)) or len(value) != 3 or any(isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 255 for v in value):
@@ -113,6 +128,12 @@ def apply(loader, key: str, value: Any) -> Any:
             return
         if key in (WIFI_GATE_KEY, WIFI_MAC_KEY):
             settings.setdefault("monitor_settings", {})[key.split(".", 1)[1]] = value
+            return
+        if key == SCHEDULES_KEY:
+            settings.setdefault("automation_settings", {})["schedules"] = value
+            return
+        if key == SCHEDULES_ENABLED_KEY:
+            settings.setdefault("automation_settings", {})["schedules_enabled"] = value
             return
         if key == PRESENCE_ENABLED_KEY:
             settings.setdefault("automation_settings", {}).setdefault("presence_lights", {})["enabled"] = value
@@ -164,6 +185,9 @@ def snapshot(loader) -> Dict[str, Any]:
     out["monitor_settings"] = {"wifi_gate_enabled": bool(monitor.get("wifi_gate_enabled", False)), "wifi_mac": monitor.get("wifi_mac") or ""}
     rule = (settings.get("automation_settings", {}) or {}).get("presence_lights", {}) or {}
     out["presence_lights"] = {"enabled": bool(rule.get("enabled", False)), "lights": [n for n in rule.get("lights", []) if isinstance(n, str)]}
+    schedules = (settings.get("automation_settings", {}) or {}).get("schedules")
+    out["schedules"] = [clSchedule.stored(r) for r in clSchedule.clean_list(schedules)]
+    out["schedules_enabled"] = (settings.get("automation_settings", {}) or {}).get("schedules_enabled") is not False
     out["light_names"] = light_names(loader)
     out["light_swatches"] = swatches_from(settings)
     return out

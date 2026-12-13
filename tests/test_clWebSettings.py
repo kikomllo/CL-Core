@@ -199,3 +199,38 @@ class TestColourGammaSetting:
 
     def test_the_snapshot_defaults_to_no_correction(self, loader):
         assert clWebSettings.snapshot(loader)["light_colour_gamma"] == 1.0
+
+
+RULE = {"id": "heater-morning", "time": "7:00", "days": ["Mon", "tue"], "targets": ["heater"], "action": "on", "max_on_minutes": 60}
+
+
+class TestSchedules:
+    def test_a_valid_list_is_stored_in_the_normal_shape(self, loader):
+        stored = clWebSettings.apply(loader, clWebSettings.SCHEDULES_KEY, [RULE])
+        assert stored[0]["time"] == "07:00" and stored[0]["days"] == ["mon", "tue"] and stored[0]["grace_minutes"] == 10
+        assert saved(loader)["settings"]["automation_settings"]["schedules"] == stored
+        assert clWebSettings.snapshot(loader)["schedules"] == stored
+
+    @pytest.mark.parametrize("value", ["x", {"a": 1}, [{"time": "99:00", "targets": ["a"], "action": "on"}],
+                                       [RULE, {"time": "08:00", "targets": [], "action": "off"}], [RULE] * 101])
+    def test_a_bad_list_is_refused_whole_and_writes_nothing(self, loader, value):
+        with pytest.raises(clWebSettings.BadSetting):
+            clWebSettings.apply(loader, clWebSettings.SCHEDULES_KEY, value)
+        assert "automation_settings" not in saved(loader)["settings"]
+
+    def test_repeated_ids_are_made_unique(self, loader):
+        stored = clWebSettings.apply(loader, clWebSettings.SCHEDULES_KEY, [RULE, RULE])
+        assert [r["id"] for r in stored] == ["heater-morning", "heater-morning-b"]
+
+    def test_the_master_switch_is_a_real_boolean_and_defaults_to_on(self, loader):
+        assert clWebSettings.snapshot(loader)["schedules_enabled"] is True
+        clWebSettings.apply(loader, clWebSettings.SCHEDULES_ENABLED_KEY, False)
+        assert clWebSettings.snapshot(loader)["schedules_enabled"] is False
+        with pytest.raises(clWebSettings.BadSetting):
+            clWebSettings.check(clWebSettings.SCHEDULES_ENABLED_KEY, "false")
+
+    def test_the_stored_rules_are_what_the_engine_runs(self, loader):
+        import clAutomation
+        clWebSettings.apply(loader, clWebSettings.SCHEDULES_KEY, [RULE])
+        rules = clAutomation.load_settings(os.path.join(loader.config_dir, "core.json"))["schedules"]
+        assert rules[0]["minute"] == 420 and rules[0]["max_on_minutes"] == 60
