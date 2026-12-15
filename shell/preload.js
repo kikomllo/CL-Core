@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld("jarvisShell", {
   reboot: ipcRenderer.sendSync("shell:get-reboot"),                                  // started as a restart (not a cold start): the page puts its open windows back
   display: ipcRenderer.sendSync("shell:get-display"),                                 // the monitor the dashboard is on ({id, primary}, or null): the page keeps layouts and zooms per monitor
   onDisplay: (fn) => { ipcRenderer.on("shell:display", (_e, id, primary) => fn(id, primary)); },
+  away: () => ipcRenderer.sendSync("shell:get-away"),                                 // no key or mouse input on the computer for two minutes: the orb slows down
+  onAway: (fn) => { ipcRenderer.on("shell:away", (_e, away) => fn(!!away)); },
   setMode: (mode) => ipcRenderer.send("shell:set-mode", mode),
   setVisible: (visible) => ipcRenderer.send("shell:set-visible", !!visible),         // the overlay window is hidden while the orb shows nothing
   onMode: (fn) => { ipcRenderer.on("shell:mode", (_event, mode) => fn(mode)); },

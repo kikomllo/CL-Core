@@ -12,7 +12,7 @@
 // the gap is too small the column is lowered towards the pills and then its font is shrunk to fit.
 import { bridge } from "./bridge.js";
 import { skinCss, activeSkin } from "./skin.js";
-import { CUR_PX, LINE_HEIGHT, REF_BOTTOM, rowPx, gapAt, opacityAt, reach, plan } from "./lyrics-model.js";
+import { CUR_PX, LINE_HEIGHT, REF_BOTTOM, KEEP_BEFORE, rowPx as rowPxOf, gapAt as gapAtOf, opacityAt, reach as reachOf, plan } from "./lyrics-model.js";
 import { getLyricsSettings } from "./lyrics-settings.js";
 
 const DUR = 650, ENTRY_OFFSET = 12, DIM_W = 400, CUR_W = 800;
@@ -26,7 +26,9 @@ const KEY = "jarvis.lyrics.enabled";
 const root = document.getElementById("lyrics");
 const row = (cls) => Object.assign(document.createElement("div"), { className: "ly-row " + cls });
 const rCur = row("ly-cur");
-let nextRows = [], prevRows = [], S = getLyricsSettings();      // S: {before, after, size}; nextRows[k] shows line index+1+k, prevRows[k] line index-1-k
+let nextRows = [], prevRows = [], S = getLyricsSettings();      // S: {before, after, size, uniform}; nextRows[k] shows line index+1+k, prevRows[k] line index-1-k
+// the model's size maths with the user's "same size" setting applied
+const rowPx = (d) => rowPxOf(d, S.uniform), gapAt = (d, size) => gapAtOf(d, size, S.uniform), reach = (before, size) => reachOf(before, size, S.uniform);
 let limitTop = -Infinity;      // px above the centre line (negative) beyond which a row is hidden: the visualizer's lower edge, the top of the space reserved for the lyrics
 let eff = S.size, bottom = REF_BOTTOM, shown = { before: S.before, after: S.after };      // what is really used: the font factor (the user's, shrunk when the gap to the pills is too small), the column's bottom edge (design px below the centre line) and the rows that fit
 const range = (n) => Array.from({ length: n }, (_, k) => k);
@@ -88,7 +90,7 @@ const height = (n, px, u) => n * px * u * LINE_HEIGHT;
  *  when there are no previous rows). Every top carries the shift that keeps the column's bottom where the default layout had it. */
 function metrics(curN, nextNs, prevNs) {
   const u = unit(), Hc = height(curN, CUR_PX * eff, u);
-  const cur = { top: -Hc / 2 + (bottom - reach(shown.before, eff)) * u, h: Hc }, next = [], prev = [];
+  const cur = { top: -Hc / 2 + (bottom - reach(prevNs.length, eff)) * u, h: Hc }, next = [], prev = [];
   let top = cur.top;
   nextNs.forEach((n, k) => { const h = height(n, rowPx(k + 1) * eff, u); top -= gapAt(k + 1, eff) * u + h; next.push({ top, h }); });
   top = cur.top + Hc;
@@ -99,15 +101,27 @@ function metrics(curN, nextNs, prevNs) {
   if (lift) { cur.top += lift; prev0 += lift; for (const r of next) r.top += lift; for (const r of prev) r.top += lift; }
   return { u, cur, next, prev, prev0 };
 }
-/** The resting layout when `idx` is the current line. */
-const metricsAt = (idx) => metrics(count(text(idx)), range(shown.after).map((k) => count(text(idx + 1 + k))), range(shown.before).map((k) => count(text(idx - 1 - k))));
+/** The resting layout when `idx` is the current line. Lines that wrap into more rows than the plan assumed would reach up into the visualizer:
+ *  the PREVIOUS rows (the bottom ones) are dropped first, from the outside in, down to KEEP_BEFORE of them, which lowers the column again; only
+ *  what still does not fit is hidden at the top (`limitTop`). `keep` is how many previous rows the layout has. */
+function metricsAt(idx) {
+  const cur = count(text(idx)), nextNs = range(shown.after).map((k) => count(text(idx + 1 + k))), prevNs = range(shown.before).map((k) => count(text(idx - 1 - k)));
+  const floor = Math.min(KEEP_BEFORE, shown.before);
+  let keep = shown.before, m;
+  for (;; keep--) {
+    m = metrics(cur, nextNs, prevNs.slice(0, keep));
+    if (keep <= floor || !m.next.some((r, k) => nextNs[k] > 0 && r.top < limitTop)) break;
+  }
+  m.keep = keep;
+  return m;
+}
 const setRow = (el, t, top) => { el.textContent = wrap(t).join("\n"); el.style.top = top + "px"; };
 
 function refreshTexts() {
   const m = metricsAt(index);
   setRow(rCur, text(index), m.cur.top);
   nextRows.forEach((r, k) => { setRow(r, text(index + 1 + k), m.next[k].top); r.style.visibility = m.next[k].top < limitTop ? "hidden" : ""; });      // a line that wrapped into more rows than planned and would reach the visualizer is hidden
-  prevRows.forEach((r, k) => setRow(r, text(index - 1 - k), m.prev[k].top));
+  prevRows.forEach((r, k) => { setRow(r, text(index - 1 - k), m.prev[k] ? m.prev[k].top : 0); r.style.visibility = m.prev[k] ? "" : "hidden"; });      // (a previous row the layout dropped to make room)
 }
 /** Fits the column into the gap between the visualizer and the highest pill (see plan in lyrics-model.js). True when the font factor or the
  *  bottom edge changed, so the rows have to be styled and laid out again. */
@@ -143,7 +157,7 @@ function cancelAnim() {
 }
 
 function promote(target) {
-  const oi = index, A = shown.after, B = shown.before, oldNext = text(oi + 1);
+  const oi = index, A = shown.after, oldNext = text(oi + 1);
   index = target;
   if (!oldNext) { refreshTexts(); return; }
   const mine = ++epoch;
@@ -151,12 +165,13 @@ function promote(target) {
   restRows().forEach((r) => (r.style.visibility = "hidden"));
   const mk = (t) => { const d = row("ly-temp"); d.textContent = wrap(t).join("\n"); root.append(d); return { el: d, n: count(t) }; };
   const up = mk(oldNext), down = mk(text(oi));
+  const M0 = metricsAt(oi), M1 = metricsAt(oi + 1), u = M0.u, t0 = performance.now();
+  const B = M0.keep, B1 = M1.keep;                       // the previous rows before the move, and the ones the layout keeps after it (fewer when a long line took the room)
   // the column above the rising line, nearest first: the old next rows that shift one place, then the brand-new line (the last, it grows in)
   // each row also carries the distance it moves from and to: the font size follows it (a row one place closer grows a little, one place further shrinks)
   const above = range(A).map((k) => ({ ...mk(text(oi + 2 + k)), entry: k === A - 1, from: k + 2, to: k + 1 }));
   // the column below the sinking line, nearest first: the old previous rows, which shift one place; the oldest one leaves
-  const below = range(B).map((k) => ({ ...mk(text(oi - 1 - k)), leaving: k === B - 1, from: k + 1, to: k + 2 }));
-  const M0 = metricsAt(oi), M1 = metricsAt(oi + 1), u = M0.u, t0 = performance.now();
+  const below = range(B).map((k) => ({ ...mk(text(oi - 1 - k)), leaving: k >= B1 - 1, from: k + 1, to: k + 2 }));
   const sz = (d) => rowPx(d) * eff, px = (f) => `calc(${f} * var(--u))`;
   const step = (now) => {
     if (mine !== epoch) return;
@@ -168,7 +183,7 @@ function promote(target) {
     // counts, and the first and last frames are exactly the resting layouts. Each keeps its line breaks (no re-wrapping while it resizes).
     const downTop = lerp(M0.cur.top, M1.prev0, e), upTop = downTop - gapAt(1, eff) * u - height(up.n, fUp, u);
     Object.assign(up.el.style, { top: upTop + "px", color: skinCss(CUR), fontSize: px(fUp), fontWeight: lerp(DIM_W, CUR_W, e), opacity: A ? 1 : e });
-    Object.assign(down.el.style, { top: downTop + "px", color: skinCss(DIM), fontSize: px(fDown), fontWeight: lerp(CUR_W, DIM_W, e), opacity: B ? 1 : 1 - e });
+    Object.assign(down.el.style, { top: downTop + "px", color: skinCss(DIM), fontSize: px(fDown), fontWeight: lerp(CUR_W, DIM_W, e), opacity: B1 ? 1 : 1 - e });
     let top = upTop;
     for (const it of above) {
       const f = it.entry ? lerp(sz(it.to) * 0.6, sz(it.to), e) : lerp(sz(it.from), sz(it.to), e);

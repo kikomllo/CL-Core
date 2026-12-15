@@ -50,7 +50,9 @@ FLUSH_S = 0.03                       # streamed text arrives in tiny pieces: a b
 MODES = ("default", "acceptEdits", "plan", "bypassPermissions")
 DEFAULT_TITLE = "New session"
 TITLE_CHARS = 26
-MAX_CLOSED = 15                      # closed conversations that can be reopened (the CLI keeps their transcripts anyway)
+IDLE_SUSPEND_S = 600                 # a tab that has been idle this long gives its claude process (130-165 MB) back; the next message resumes it
+SUSPEND_CHECK_S = 60
+MAX_CLOSED = 15                     # closed conversations that can be reopened (the CLI keeps their transcripts anyway)
 CHAT_PROMPT = (
     "This session is shown in a chat window with a speaker. Do NOT run the speak/TTS command from the project's standing instruction. Write your answer "
     "normally for the screen, and end every final answer with ONE last line of the form `[say] <one plain sentence, at most 20 words, saying what you did "
@@ -92,6 +94,7 @@ class Conversation:
         self.known: tuple = ()                    # (CLI session id, model, mode) as last saved
         self.resumed = False                      # its process was started to carry on an earlier conversation ...
         self.got_event = False                    # ... and has not said anything yet (if it ends now, the conversation could not be resumed)
+        self.last_active = time.monotonic()       # the last time anything happened in this session (a message, an event from Claude): idle suspension counts from it
 
     def with_status(self, **fields) -> Dict[str, Any]:
         self.transcript.status.update(fields)
@@ -212,6 +215,7 @@ class ClaudeChatService:
             if conv.session is not None and conv.session.alive:
                 return conv.session
             token = conv.current = object()
+            conv.last_active = time.monotonic()
             conv.resumed, conv.got_event = bool(conv.cli_session), False
             conv.transcript.new_process()
             options = {"resume": conv.cli_session} if conv.cli_session else {}
@@ -228,6 +232,22 @@ class ClaudeChatService:
             session, conv.session, conv.current = conv.session, None, None
         if session is not None:
             session.stop()
+
+    def suspend_idle(self, now: Optional[float] = None, after: float = IDLE_SUSPEND_S) -> List[str]:
+        """Ends the process of every session that is idle (no turn running, so no permission waiting either) and has been for `after` seconds.
+        Nothing is shown and nothing is lost: the conversation stays in the tab and its saved CLI id, and the next message starts the process
+        again with `--resume` (the way a restart of the service does). Returns the ids of the sessions it suspended."""
+        now = time.monotonic() if now is None else now
+        detached = []
+        with self._lock:                                            # decided and detached under the lock: a message cannot slip in between
+            for conv in self.convs.values():
+                if conv.session is not None and conv.session.alive and conv.transcript.status.get("state") == "idle" and now - conv.last_active >= after:
+                    detached.append((conv.sid, conv.session))
+                    conv.session, conv.current = None, None
+        for sid, session in detached:
+            session.stop()
+            logging.info(f"[CLAUDE CHAT] session {sid} idle for {int(after)} s: its process was ended to free memory (the next message resumes it).")
+        return [sid for sid, _ in detached]
 
     def _on_exit(self, conv: Conversation, code, token) -> None:
         with self._lock:
@@ -252,6 +272,7 @@ class ClaudeChatService:
         if token is not conv.current:
             return
         conv.got_event = True
+        conv.last_active = time.monotonic()
         if ev.get("type") == "control_response":
             response = ev.get("response") or {}
             if response.get("request_id") == conv.init_request and response.get("subtype") == "success":
@@ -433,6 +454,7 @@ class ClaudeChatService:
             self._ensure(conv)
             return
         session = self._ensure(conv)
+        conv.last_active = time.monotonic()
         if conv.title == DEFAULT_TITLE and text:                     # a session is named after its first message
             conv.title = text if len(text) <= TITLE_CHARS else text[:TITLE_CHARS - 1].rstrip() + "…"
             self._queue(None, [self._sessions_op()])
@@ -504,6 +526,15 @@ def main() -> None:
 
     def on_message(c, userdata, msg):
         service.handle(msg.topic, msg.payload.decode("utf-8", "replace"))
+
+    def suspend_loop():
+        while True:
+            time.sleep(SUSPEND_CHECK_S)
+            try:
+                service.suspend_idle()
+            except Exception as e:                                  # (never end the checker: a session would then keep its memory for good)
+                logging.warning(f"[CLAUDE CHAT] idle check failed: {e}")
+    threading.Thread(target=suspend_loop, daemon=True).start()
 
     client.will_set(TOPIC_ONLINE, json.dumps({"online": False}), qos=1, retain=True)      # gone: the daemon notices and restarts this service when a voice question for Claude arrives
     client.on_connect, client.on_message = on_connect, on_message

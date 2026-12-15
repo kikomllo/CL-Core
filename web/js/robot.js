@@ -10,6 +10,19 @@ const SVG = '<svg class="rb rb-idle" viewBox="-1 -3 26 25" aria-hidden="true"><g
   '<text class="q" x="19.5" y="3">?</text><rect class="d d1" x="8" y="1.4" width="1.7" height="1.7"/><rect class="d d2" x="11.2" y="1.4" width="1.7" height="1.7"/>' +
   '<rect class="d d3" x="14.4" y="1.4" width="1.7" height="1.7"/></svg>';
 
+// The idle blink is a class toggled by one timer, not an infinite CSS animation: a running animation makes the page produce a frame every
+// 16 ms for as long as a robot is on screen, and in the shell's transparent full-screen window each frame is recomposited by the GPU.
+export const BLINK_EVERY_MS = 4500, BLINK_FOR_MS = 140;
+if (typeof setInterval === "function" && typeof document !== "undefined") {
+  setInterval(() => {
+    if (document.hidden) return;
+    const eyes = document.querySelectorAll(".rb-idle");
+    if (!eyes.length) return;
+    eyes.forEach((s) => s.classList.add("blink"));
+    setTimeout(() => eyes.forEach((s) => s.classList.remove("blink")), BLINK_FOR_MS);
+  }, BLINK_EVERY_MS);
+}
+
 /** A robot `size` design px wide (the dashboard's unit), in `state`. */
 export function robotEl(size = 24, state = "idle") {
   const el = document.createElement("span");

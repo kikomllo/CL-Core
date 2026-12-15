@@ -118,6 +118,63 @@ class TestSending:
         assert heard == [("the answer", False)]
 
 
+class TestIdleSuspension:
+    """A tab that has been idle for a while gives its claude process (130-165 MB) back and carries on with --resume on the next message."""
+
+    def later(self, svc, seconds=601):
+        return time.monotonic() + seconds
+
+    def test_an_idle_session_is_ended_after_the_delay_and_nothing_is_shown(self, svc):
+        say(svc, kind="send", text="hi")
+        s = svc.sessions[0]
+        s.on_event({"type": "result", "subtype": "success", "is_error": False})              # the turn is over: idle
+        svc.flush()
+        sent_before = len(svc.sent)
+        assert svc.suspend_idle(now=self.later(svc)) == ["s1"]
+        assert not s.alive and svc.convs["s1"].session is None
+        svc.flush()
+        assert len(svc.sent) == sent_before                                                  # no "session ended" notice
+        assert [i["text"] for i in svc.transcript.items if i["kind"] == "user"] == ["hi"]    # the conversation stays in the tab
+
+    def test_it_is_not_ended_before_the_delay(self, svc):
+        say(svc, kind="send", text="hi")
+        svc.sessions[0].on_event({"type": "result", "subtype": "success", "is_error": False})
+        assert svc.suspend_idle(now=time.monotonic() + 599) == [] and svc.sessions[0].alive
+
+    def test_a_session_in_the_middle_of_a_turn_is_never_ended(self, svc):
+        say(svc, kind="send", text="long job")                                                # busy: no result yet
+        assert svc.suspend_idle(now=self.later(svc, 99999)) == [] and svc.sessions[0].alive
+
+    def test_a_pending_permission_keeps_the_session(self, svc):
+        say(svc, kind="send", text="run it")
+        svc.sessions[0].on_event({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "ls"}}})
+        assert svc.suspend_idle(now=self.later(svc, 99999)) == []
+
+    def test_the_next_message_starts_a_new_process_that_resumes_the_conversation(self, svc):
+        say(svc, kind="send", text="one")
+        svc.sessions[0].on_event({"type": "system", "subtype": "init", "session_id": "cli-1", "model": "m", "permissionMode": "default"})
+        svc.sessions[0].on_event({"type": "result", "subtype": "success", "is_error": False})
+        svc.suspend_idle(now=self.later(svc))
+        say(svc, kind="send", text="two")
+        assert len(svc.sessions) == 2 and svc.sessions[1].alive
+        assert svc.sessions[1].options["resume"] == "cli-1" and svc.sessions[1].sent == [("two", [])]
+
+    def test_activity_restarts_the_clock(self, svc):
+        say(svc, kind="send", text="hi")
+        s = svc.sessions[0]
+        s.on_event({"type": "result", "subtype": "success", "is_error": False})
+        svc.convs["s1"].last_active = time.monotonic() - 700
+        s.on_event({"type": "assistant", "message": {"id": "m2", "content": [{"type": "text", "text": "still here"}]}})      # an event from Claude counts as activity
+        assert svc.suspend_idle() == []
+
+    def test_only_the_idle_tab_is_ended(self, svc):
+        say(svc, kind="send", sid="s1", text="a")
+        new(svc)
+        say(svc, kind="send", sid="s2", text="b")
+        svc.sessions[0].on_event({"type": "result", "subtype": "success", "is_error": False})
+        assert svc.suspend_idle(now=self.later(svc)) == ["s1"] and svc.sessions[1].alive
+
+
 class TestControls:
     def test_interrupt_reaches_the_session(self, svc):
         say(svc, kind="attach")

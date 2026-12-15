@@ -63,6 +63,56 @@ class TestOverlayVisibility:
         assert run("console.log(JSON.stringify([M.headUnit(1, 200, true), M.headUnit(1, 200, false), M.headUnit(0.3, 200, true)]))") == [160 / 300, 1, 0.3]
 
 
+@node
+class TestFrameRate:
+    """The orb runs every display frame while it changes and a smooth 30 fps once settled (it used to fall to 8 fps, which showed as steps)."""
+    SETTLED = "{state:'IDLE',opacity:0.8,tOpacity:0.8,scale:0.8,tScale:0.8,amp:10,tAmp:10}"
+
+    def test_a_settled_idle_orb_runs_at_30_fps(self):
+        assert run(f"console.log(M.frameGap({self.SETTLED}))") == pytest.approx(1000 / 30)
+
+    def test_it_never_falls_below_24_fps_at_rest(self):
+        assert run(f"console.log(M.frameGap({self.SETTLED}) < 1000 / 24)") is True
+
+    def test_a_deflating_orb_is_drawn_every_frame(self):
+        assert run("console.log(M.frameGap({state:'IDLE',opacity:1,tOpacity:0.8,scale:0.8,tScale:0.8,amp:10,tAmp:10}))") == 0
+
+    def test_waves_still_settling_keep_the_full_rate(self):
+        assert run("console.log(M.frameGap({state:'IDLE',opacity:0.8,tOpacity:0.8,scale:0.8,tScale:0.8,amp:25,tAmp:10}))") == 0
+
+    def test_any_active_state_is_drawn_every_frame(self):
+        assert run("console.log(M.frameGap({state:'SPEAKING',opacity:1,tOpacity:1,scale:1,tScale:1,amp:10,tAmp:10}))") == 0
+
+    def test_a_settled_orb_slows_down_when_nobody_is_at_the_computer(self):
+        assert run(f"console.log(M.frameGap({self.SETTLED}, true))") == pytest.approx(1000 / M_AWAY_FPS)
+
+    def test_away_never_slows_an_orb_that_is_changing(self):
+        # the user said something while away: the state is no longer IDLE, so it is drawn every frame at once
+        assert run("console.log(M.frameGap({state:'LISTENING',opacity:1,tOpacity:1,scale:1,tScale:1,amp:10,tAmp:15}, true))") == 0
+        assert run("console.log(M.frameGap({state:'IDLE',opacity:1,tOpacity:0.8,scale:0.8,tScale:0.8,amp:10,tAmp:10}, true))") == 0
+
+
+M_AWAY_FPS = 8
+
+
+class TestAwayWiring:
+    """The shell tells the page when the computer has had no input for two minutes (the OS idle time: no input hooks)."""
+
+    def read(self, *parts):
+        with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_shell_watches_the_os_idle_time_and_the_page_listens(self):
+        main, preload, orb = self.read("shell", "main.js"), self.read("shell", "preload.js"), self.read("web", "js", "orb.js")
+        assert "powerMonitor.getSystemIdleTime()" in main and '"shell:away"' in main and '"shell:get-away"' in main
+        assert "away:" in preload and "onAway:" in preload
+        assert "shell.onAway" in orb and "frameGap(o, away)" in orb
+
+    def test_a_state_change_cuts_the_wait_short(self):
+        orb = self.read("web", "js", "orb.js")
+        assert "wake();" in orb.split("function setState")[1].split("brain.listeners.add")[0]
+
+
 def _css_z(selector):
     css = web_css()
     rule = re.search(re.escape(selector) + r"\s*\{[^}]*\}", css).group(0)

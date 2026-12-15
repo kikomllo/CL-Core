@@ -296,6 +296,13 @@ class TestWorkbenchWiring:
         for state in ("idle", "think", "work", "ask", "talk"):
             assert f".rb-{state}" in css
 
+    def test_an_idle_robot_runs_no_infinite_animation(self):
+        # a running animation makes the page produce a frame every 16 ms, and each frame is recomposited in the shell's transparent full-screen window
+        css = read("web", "css", "27-claude-chat.css")
+        idle_rules = [line for line in css.splitlines() if ".rb-idle" in line]
+        assert idle_rules and not any("infinite" in line for line in idle_rules)
+        assert ".rb-idle.blink .e" in css and "classList.add(\"blink\")" in read("web", "js", "robot.js")
+
     def test_the_layout_modes_each_have_their_rules(self):
         css = read("web", "css", "27-claude-chat.css")
         assert '.cc[data-m="rail"]' in css and '.cc[data-m="strip"]' in css and '.cc[data-h="short"]' in css

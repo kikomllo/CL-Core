@@ -4,7 +4,7 @@
 // for a switch when jarvis/sys/ui_control says so (web/js/shell.js) and this process only moves and re-flags the window.
 // Environment: JARVIS_WEB_PORT, JARVIS_REBOOT ("1" = a restart: floating windows and open windows come back), JARVIS_SHELL_PARENT (the supervisor's launcher: the
 // shell quits when it is gone), JARVIS_SHELL_TEST=1 + JARVIS_SHELL_SHOT=<png> (render once without showing anything, save a screenshot; JARVIS_SHELL_EVAL=<js> runs in the page first, JARVIS_SHELL_HOVER=x,y moves the pointer).
-const { app, BrowserWindow, Menu, screen, ipcMain, shell: electronShell } = require("electron");
+const { app, BrowserWindow, Menu, screen, ipcMain, powerMonitor, shell: electronShell } = require("electron");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -238,6 +238,22 @@ ipcMain.on("shell:get-display", (e) => {      // {id, primary} of the monitor th
   e.returnValue = known ? { id: geo.displayKey(screen.getAllDisplays().find((d) => d.id === displayId)), primary: geo.displayKey(screen.getPrimaryDisplay()) } : null;
 });
 ipcMain.on("shell:get-reboot", (e) => { e.returnValue = process.env.JARVIS_REBOOT === "1"; });
+// "Away": no key or mouse input anywhere on the computer for AWAY_AFTER_S. The page slows its settled orb down then (web/js/orb-model.js): a dashboard on a
+// second monitor is never covered, so the browser's own saving for hidden windows never applies to it. The OS's idle time needs no input hook; a
+// system that cannot tell (Wayland) reports 0 and the orb simply never slows.
+const AWAY_AFTER_S = 120, AWAY_CHECK_MS = 2000;
+let away = false;
+ipcMain.on("shell:get-away", (e) => { e.returnValue = away; });
+function watchAway() {
+  setInterval(() => {
+    let idle = 0;
+    try { idle = powerMonitor.getSystemIdleTime(); } catch { return; }
+    const now = idle >= AWAY_AFTER_S;
+    if (now === away) return;
+    away = now;
+    if (win && !win.isDestroyed() && loaded) win.webContents.send("shell:away", away);
+  }, AWAY_CHECK_MS);
+}
 ipcMain.on("shell:set-mode", (_e, next) => setMode(next));
 // The overlay is only a window while the orb shows something: hidden, it costs no frames and no compositing, and nothing is on screen at rest.
 ipcMain.on("shell:set-visible", (_e, visible) => {
@@ -263,6 +279,7 @@ Promise.all([app.whenReady(), acquireLock()]).then(([, locked]) => {
   if (!TEST) for (const [id, b] of Object.entries(saved.floating)) openFloat(id, b);      // the floating windows come back as the last session left them, on a cold start too
   const refit = () => { if (loaded) setMode(mode, false, true); };                      // a monitor was added, removed or changed its resolution
   screen.on("display-added", refit); screen.on("display-removed", refit); screen.on("display-metrics-changed", refit);
+  if (!TEST) watchAway();
   if (PARENT && !TEST) setInterval(() => { try { process.kill(PARENT, 0); } catch { app.quit(); } }, 2000);   // the supervisor killed the launcher: go too
 });
 app.on("window-all-closed", () => app.quit());

@@ -4,7 +4,7 @@
 import { brain } from "./state.js";
 import { palette, activeSkin } from "./skin.js";
 import { loadHeadModel, HeadPainter, Glitch, pulseScale } from "./ultronhead.js";
-import { restingLook, bloomRadius, headUnit, overlayVisible } from "./orb-model.js";
+import { restingLook, bloomRadius, headUnit, overlayVisible, frameGap } from "./orb-model.js";
 
 const BLOOM_PEAK_ALPHA = 100;
 const STATES = {            // opacity, amplitude, frequency, speed, scale
@@ -23,7 +23,7 @@ export function startOrb(canvas, getUnit) {
   const g = canvas.getContext("2d");
   const o = { opacity: 0.8, tOpacity: 0.8, scale: 0.8, tScale: 0.8, amp: 10, tAmp: 10, freq: 0.015, speed: 0.02,
               time: 0, particles: [], state: "IDLE" };
-  let W = 0, H = 0, dpr = 1;
+  let W = 0, H = 0, dpr = 1, timer = 0, away = false;
   // Under the Ultron skin the head IS the visualizer (no bloom, rings, waves or particles), driven by the same voice level and state.
   const ultron = { painter: null, glitch: null, requested: false, talk: 0, rows: null, flicker: 1 };
   function wantHead() {
@@ -60,6 +60,7 @@ export function startOrb(canvas, getUnit) {
     o.state = state;
     o.tOpacity = c.op ?? rest.op; o.tAmp = c.amp; o.freq = c.freq; o.speed = c.speed; o.tScale = c.scale ?? rest.scale;
     reportVisible();
+    wake();
   }
   brain.listeners.add(setState); setState(brain.state);
   window.addEventListener("jarvis-boot", () => setState(brain.state));
@@ -175,17 +176,24 @@ export function startOrb(canvas, getUnit) {
     g.restore();
   }
 
-  let last = performance.now(), acc = 0;
+  let last = performance.now();
+  if (shell && shell.away) { away = !!shell.away(); shell.onAway((a) => { away = !!a; wake(); }); }       // nobody at the keyboard or mouse: a settled orb slows down
+  // A settled orb asks for a frame only when its own is due (a timer, then one animation frame), so the page is not woken at every display
+  // refresh to find out it has nothing to draw; a state change cuts the wait short.
+  function schedule() {
+    const gap = frameGap(o, away);
+    if (gap > 0) timer = setTimeout(() => { timer = 0; requestAnimationFrame(frame); }, Math.max(0, gap - 10));
+    else requestAnimationFrame(frame);
+  }
+  function wake() { if (timer) { clearTimeout(timer); timer = 0; requestAnimationFrame(frame); } }
   function frame(now) {
-    requestAnimationFrame(frame);
     const dt = now - last;
-    const idle = o.state === "IDLE" && Math.abs(o.opacity - o.tOpacity) < 0.01 && Math.abs(o.scale - o.tScale) < 0.01;
-    const minGap = idle ? 1000 / 8 : 0;          // the original dropped to 8 Hz at rest
-    if (dt < minGap) return;
+    if (dt < frameGap(o, away) - 2) { schedule(); return; }          // -2 ms: a 60 Hz display's frames land at 16.7 ms, so a 33.3 ms cap would otherwise skip to 50 ms (20 fps)
     last = now;
     step(Math.min(dt, 100) / (1000 / 60));
     draw();
     if (shell) reportVisible();                                       // the fade-out is over: let the shell hide the window
+    schedule();
   }
   requestAnimationFrame(frame);
 }

@@ -27,6 +27,7 @@ const TABS = [
       { kind: "lyrics", field: "after", label: "Upcoming lines" },
       { kind: "lyrics", field: "before", label: "Previous lines" },
       { kind: "lyrics", field: "size", label: "Font size" },
+      { kind: "lyricsflag", field: "uniform", label: "Same size for every line (still dimmer)" },
     ] },
     { title: "Persona (look and voice, needs a reboot)", rows: [select("theme", "Assistant", ["jarvis", "ultron"], { reboot: true })] },
     { title: "System Core", rows: [select("ecosystem_state", "Ecosystem Mode", ["normal", "debug", "background"], { after: (v) => bridge.act("state.change", { action: v }) })] },
@@ -108,6 +109,13 @@ export const settingsWindow = {
         window.addEventListener("jarvis-lyrics-settings", paint); offs.push(() => window.removeEventListener("jarvis-lyrics-settings", paint));
         paint();
         return h("span", { class: "set-zoom" }, range, val);
+      }
+      if (row.kind === "lyricsflag") {                 // a yes/no lyrics setting (client-side, like the sliders above)
+        const sw = h("button", { class: "switch", role: "switch", "aria-label": row.label, onclick: () => setLyricsSettings({ [row.field]: !getLyricsSettings()[row.field] }) }, h("i"));
+        const paint = () => { const on = !!getLyricsSettings()[row.field]; sw.classList.toggle("on", on); sw.setAttribute("aria-checked", String(on)); };
+        window.addEventListener("jarvis-lyrics-settings", paint); offs.push(() => window.removeEventListener("jarvis-lyrics-settings", paint));
+        paint();
+        return sw;
       }
       if (row.kind === "toggle") {
         const sw = h("button", { class: "switch", role: "switch", "aria-label": row.label, onclick: () => {

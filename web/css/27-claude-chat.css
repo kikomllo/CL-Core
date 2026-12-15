@@ -21,7 +21,7 @@
 .rbw { display: inline-block; flex: none; }
 .rb { display: block; width: 100%; height: 100%; overflow: visible; } .rb * { transform-box: fill-box; transform-origin: center; }
 .rb .p { fill: var(--robot, #d97757); } .rb .e { fill: #140a00; } .rb .q { opacity: 0; font: 700 7px var(--font); fill: var(--robot, #d97757); } .rb .d { opacity: 0; fill: var(--robot, #d97757); }
-.rb-idle .e { animation: cc-blink 4.5s infinite; } @keyframes cc-blink { 0%, 93%, 100% { transform: scaleY(1); } 96% { transform: scaleY(.1); } }
+.rb-idle .e { transition: transform .06s; } .rb-idle.blink .e { transform: scaleY(.1); }      /* the blink is a class from robot.js, not a looping animation (that would keep the GPU drawing) */
 .rb-think .eyes { animation: cc-look 1.8s ease-in-out infinite; } .rb-think .d { opacity: 1; animation: cc-dots 1.2s infinite; } .rb-think .d2 { animation-delay: .2s; } .rb-think .d3 { animation-delay: .4s; }
 @keyframes cc-look { 0%, 100% { transform: translateX(-.7px); } 50% { transform: translateX(.7px); } } @keyframes cc-dots { 0%, 100% { transform: translateY(0); opacity: .3; } 50% { transform: translateY(-1.5px); opacity: 1; } }
 .rb-work .armL { animation: cc-arm .4s ease-in-out infinite alternate; } .rb-work .armR { animation: cc-arm .4s ease-in-out .2s infinite alternate; } .rb-work .legA { animation: cc-legA .4s steps(1) infinite; } .rb-work .legB { animation: cc-legB .4s steps(1) infinite; }
