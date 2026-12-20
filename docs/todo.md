@@ -5,7 +5,7 @@ The one place to see what is still to implement. Updated 2026-12-20. Each item s
 ## Linux handoff (2026-12-20: Windows work is committed, nothing here was run on Linux)
 
 Do these first on the Linux machine; each is a quick live check of something written and tested only on Windows.
-- **Models**: `models/` is not in git. Copy `jarvis-brain-v2-q4_k_m.gguf` and `jarvis-reply-v1-q8_0.gguf` from the Windows machine (the retrained ones, 69/69 on the benchmark); the Hugging Face copies in `core.json` are the *old* models until they are re-uploaded. Without them the fast path still works, only the SLM fallback is off.
+- **Models**: `models/` is not in git. Either copy `jarvis-brain-v2-q4_k_m.gguf` and `jarvis-reply-v1-q8_0.gguf` from the Windows machine (the retrained ones, 69/69 on the benchmark), or, once `python training/tools/publish_models.py --benchmark` has been run there (needs `HF_TOKEN`), just boot: a missing model downloads from Hugging Face and later retrains arrive by themselves (`nlp/clModelSync.py`, see `training/CLAUDE.md`). Until the first publish the Hugging Face copies are the *old* models. Without any, the fast path still works, only the SLM fallback is off. A model copied by hand is kept as it is (never overwritten by the published one); delete it to follow the published file.
 - **Open / close an app** (`clTerminal.py` `_linux_focus_app`): "open discord" with Discord minimized should raise it (`wmctrl -x -a`, else `xdotool`; install one of them), "close discord" kills it, "open firefox / chrome / edge" (new entries in `config/system.json`; check the Linux class names match).
 - **System volume** (`_system_volume_relative`): "turn the volume up / down", "mute", "unmute" through `wpctl`, else `pactl`, else `amixer`.
 - **Screen**: "turn off the screen" / "turn on the monitor" (`xset dpms force off/on`); "restart the computer" asks, then restarts after the delay; "cancel" stops it.
@@ -39,6 +39,7 @@ One line per item; the detail is in the section named. Order inside a group is t
 
 ## Owner to-dos (things only you can do)
 
+- [ ] **Publish the retrained SLMs** (S): create a *new* Hugging Face **write** token (the old one above is to be revoked), set `HF_TOKEN` in the environment or `.env`, run `python training/tools/publish_models.py --benchmark`. After that every machine fetches the models by itself at its next start; do this once before using the laptop. (`training/CLAUDE.md`)
 - [ ] **Revoke the Hugging Face token** that was pasted in chat (S, security). Nothing needs it any more. (`voice_latency_plan.md`)
 - [ ] **Live-check the Up Next title fix**: click a row in the queue and confirm the player shows the song that really plays. (S)
 - [ ] **Restart the ecosystem once and live-check the web UI work**: pin/unpin a window (no gap, no shift, no growth), "show the logs" / "show my todo list" from the overlay (floats), zoom (Ctrl + / - / 0, Ctrl+wheel over a window: only its content scales, the title bar stays; Settings > Display), the overlay orb in the corner, the boot cover, the media widget's volume bar and the Spotify Browser at their smallest size. The branches `wip/web-ui-floating-windows`, `feat/boot-cover` and `feat/full-terminal` are already merged into `main`; `feat/claude-chat` (15 commits) and the uncommitted Spotify Browser work are not. (S) (`web_ui_plan.md`)

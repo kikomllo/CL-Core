@@ -7,6 +7,7 @@ import urllib.request
 from typing import Dict, Any, List, Optional
 
 from nlp.clIntentSchema import IntentSchema
+from nlp import clModelSync
 
 
 def _register_nvidia_dll_dirs() -> None:
@@ -53,12 +54,15 @@ def _download_progress_hook(label: str, count, block_size, total_size):
     sys.stdout.flush()
 
 
-def ensure_gguf_exists(model_path: str, model_url: str, label: str) -> bool:
+def ensure_gguf_exists(model_path: str, model_url: str, label: str, auto_update: bool = False) -> bool:
     """Checks if a GGUF exists locally, downloading it from model_url if not.
     model_url is read from core.json (slm_settings.model_url /
     reply_slm_settings.model_url) -- it's a project-specific fine-tune with
     no fixed upstream, so there's no hardcoded fallback URL to guess from."""
     if os.path.exists(model_path):
+        if auto_update and model_url:
+            clModelSync.apply_staged(model_path)                    # a newer file fetched on an earlier boot, swapped in before the model is opened
+            clModelSync.refresh_in_background(model_path, model_url)
         return True
 
     if not model_url:
@@ -79,6 +83,9 @@ def ensure_gguf_exists(model_path: str, model_url: str, label: str) -> bool:
         )
         sys.stdout.write("\n")
         logging.info(f"[{label}] Download complete! Model saved to local workspace.")
+        remote = clModelSync.remote_fingerprint(model_url)
+        if remote:
+            clModelSync.mark_synced(model_path, remote)             # so a later republish is picked up
         return True
     except Exception as e:
         sys.stdout.write("\n")
@@ -110,6 +117,7 @@ class SLMInferenceEngine:
         # Direct download link for this fine-tuned model's .gguf file (e.g. a
         # Hugging Face "resolve/main/..." URL) -- set in config/core.json.
         self.model_url = slm_cfg.get("model_url", "")
+        self.auto_update_model = bool(slm_cfg.get("auto_update_model", False))
 
         self.n_threads = int(slm_cfg.get("threads", 4))
         self.n_ctx = int(slm_cfg.get("context_size", 1024))
@@ -140,7 +148,7 @@ class SLMInferenceEngine:
             self._load_engine()
 
     def _load_engine(self) -> None:
-        if not ensure_gguf_exists(self.model_path, self.model_url, "SLM"):
+        if not ensure_gguf_exists(self.model_path, self.model_url, "SLM", self.auto_update_model):
             self.enabled = False
             return
 
@@ -240,6 +248,7 @@ class ReplySLMEngine:
         model_rel_path = reply_cfg.get("model_path", "models/SmolLM2-360M-Instruct.Q8_0.gguf")
         self.model_path = os.path.abspath(os.path.join(self.base_dir, "..", "..", model_rel_path))
         self.model_url = reply_cfg.get("model_url", "")
+        self.auto_update_model = bool(reply_cfg.get("auto_update_model", False))
 
         self.n_threads = int(reply_cfg.get("threads", 2))
         self.n_ctx = int(reply_cfg.get("context_size", 256))
@@ -254,7 +263,7 @@ class ReplySLMEngine:
             self._load_engine()
 
     def _load_engine(self) -> None:
-        if not ensure_gguf_exists(self.model_path, self.model_url, "REPLY-SLM"):
+        if not ensure_gguf_exists(self.model_path, self.model_url, "REPLY-SLM", self.auto_update_model):
             self.enabled = False
             return
 

@@ -213,10 +213,12 @@ def run_benchmark(model_path: str = MODEL_PATH):
         print(f"  {cat:<28} │ {rate:<12} │ {avg_t:<10.2f}s")
 
     print(f"{'═' * 100}\n")
+    return passed, total
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Benchmark the action-classification GGUF against benchmark_suite.json.")
     parser.add_argument("--model", default=MODEL_PATH, help=f"Path to the GGUF model (default: {MODEL_PATH})")
     args = parser.parse_args()
-    run_benchmark(args.model)
+    passed_count, total_count = run_benchmark(args.model)
+    sys.exit(0 if passed_count == total_count else 1)          # publish_models.py --benchmark relies on this: a model with a failing case is not published
