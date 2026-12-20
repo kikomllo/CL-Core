@@ -313,3 +313,20 @@ class TestNoteCards:
     def test_a_long_note_is_cut(self):
         c = self.card({"text": "word " * 100})
         assert c["preview"].endswith("…") and len(c["preview"]) <= 161 and c["words"] == 100
+
+
+
+# ------------------------------------------------------------------------------------------------ phrasings that went to the wrong action
+class TestTodoPhrasings:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("phrase, task", [("add buy groceries to my todo list", "buy groceries"), ("add milk to my to do list", "milk"),
+                                              ("add call mom to the todo list", "call mom")])
+    async def test_adding_a_task_is_not_reading_the_list(self, daemon, phrase, task):
+        queue, _ = await daemon.route_voice_command(phrase)
+        assert queue == [({"task": task}, "todo.create")]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("phrase", ["show my todo list", "show my to do list", "what is on my todo list"])
+    async def test_reading_the_list_still_reads_it(self, daemon, phrase):
+        queue, _ = await daemon.route_voice_command(phrase)
+        assert [a for _, a in queue] == ["todo.list"]

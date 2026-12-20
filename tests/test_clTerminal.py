@@ -826,12 +826,32 @@ class TestMediaControlLinux:
 class TestEcoModeWindows:
     def test_eco_on_pauses_media_and_powers_down_monitor(self, manager, mocker, fake_windll):
         mocker.patch("clTerminal.CURRENT_OS", "windows")
+        mocker.patch.object(manager, "_something_is_playing_windows", return_value=True)
 
         success, msg = manager.execute_command("eco_mode_on")
 
         assert success is True
         fake_windll.user32.keybd_event.assert_called()
         fake_windll.user32.PostMessageW.assert_called_once_with(0xFFFF, 0x0112, 0xF170, 2)
+
+    def test_eco_on_does_not_start_music_when_nothing_is_playing(self, manager, mocker, fake_windll):
+        """The play/pause key is a toggle: sent while paused it would start the music as the screen goes off."""
+        mocker.patch("clTerminal.CURRENT_OS", "windows")
+        mocker.patch.object(manager, "_something_is_playing_windows", return_value=False)
+
+        assert manager.execute_command("eco_mode_on")[0] is True
+
+        fake_windll.user32.keybd_event.assert_not_called()
+        fake_windll.user32.PostMessageW.assert_called_once()
+
+    @pytest.mark.parametrize("sessions, expected", [({"a": {"status": "Paused"}}, False), ({"a": {"status": "Paused"}, "b": {"status": "Playing"}}, True), ({}, False)])
+    def test_playing_is_read_from_the_media_sessions(self, manager, mocker, sessions, expected):
+        mocker.patch.object(manager, "_list_windows_media_sessions", return_value=sessions)
+        assert manager._something_is_playing_windows() is expected
+
+    def test_unreadable_media_sessions_count_as_not_playing(self, manager, mocker):
+        mocker.patch.object(manager, "_list_windows_media_sessions", side_effect=RuntimeError("winrt"))
+        assert manager._something_is_playing_windows() is False
 
     def test_eco_off_nudges_mouse_to_wake_display(self, manager, mocker, fake_windll):
         mocker.patch("clTerminal.CURRENT_OS", "windows")

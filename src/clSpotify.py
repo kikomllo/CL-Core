@@ -1421,6 +1421,8 @@ class SpotifyManager:
                 return False, f"Option {choice_index} is invalid or expired."
                 
             if action == "play":
+                if search_query and search_query.strip().lower() in GENERIC_PLAY_QUERIES and not (track_name or artist_name or playlist_name):
+                    search_query = None                 # "play some music": not a search for the word, just play
                 if playlist_name: return self._play_playlist(playlist_name)
                 elif track_name or search_query: return self._play_track_fuzzy(track_name, artist_name, search_query)
                 elif artist_name: return self._play_artist_fuzzy(artist_name)
@@ -1529,6 +1531,7 @@ class SpotifyManager:
 
 # --- THE SPOTIFY BROWSER WINDOW'S READS ---
 BROWSE_ACTIONS = ("library", "search", "playlist_tracks")
+GENERIC_PLAY_QUERIES = {"music", "some music", "songs", "some songs", "a song", "something", "anything", "some tunes", "tunes"}
 VOICE_STATE_ACTIONS = ("volume", "shuffle", "repeat", "shuffle_on", "shuffle_off", "repeat_track", "repeat_context", "repeat_off")
 
 

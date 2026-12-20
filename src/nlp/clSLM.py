@@ -44,12 +44,22 @@ except ImportError:
     LLAMA_AVAILABLE = False
 
 
+_last_percent: Dict[str, int] = {}
+
+
 def _download_progress_hook(label: str, count, block_size, total_size):
-    """Displays a clean terminal progress bar during a model download."""
+    """Displays a clean terminal progress bar during a model download: redrawn only when the percentage changes (a 400 MB download is ~50 000 blocks),
+    and with '#' where the console cannot show a block character (a Windows console in the legacy codepage made the first one abort the download)."""
     if total_size == -1: return
-    percent = int(count * block_size * 100 / total_size)
-    percent = max(0, min(percent, 100))
-    bar = ('█' * int(percent / 2)).ljust(50, '-')
+    percent = max(0, min(int(count * block_size * 100 / total_size), 100))
+    if _last_percent.get(label) == percent: return
+    _last_percent[label] = percent
+    fill = '█'
+    try:
+        fill.encode(getattr(sys.stdout, "encoding", None) or "ascii")
+    except (UnicodeEncodeError, LookupError):
+        fill = '#'
+    bar = (fill * int(percent / 2)).ljust(50, '-')
     sys.stdout.write(f"\r\033[K[{label} DOWNLOAD] |{bar}| {percent}%")
     sys.stdout.flush()
 

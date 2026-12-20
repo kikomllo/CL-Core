@@ -137,3 +137,26 @@ class TestFastDecode:
     def test_no_model_means_no_result(self):
         eng = make_engine(None)
         assert eng._infer_sync("p") is None
+
+
+class TestDownloadProgressBar:
+    def test_a_console_that_cannot_show_the_block_character_does_not_abort_the_download(self, mocker):
+        """A cp1252 console raised UnicodeEncodeError on the first block and the model never downloaded."""
+        import io
+        from nlp import clSLM
+        raw = io.BytesIO()
+        mocker.patch.object(clSLM.sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252", errors="strict"))
+        clSLM._last_percent.clear()
+        clSLM._download_progress_hook("T", 50, 1000, 100000)
+        clSLM.sys.stdout.flush()
+        assert b"[T DOWNLOAD] |#" in raw.getvalue()
+
+    def test_it_redraws_only_when_the_percentage_changes(self, mocker):
+        import io
+        from nlp import clSLM
+        out = io.StringIO()
+        mocker.patch.object(clSLM.sys, "stdout", out)
+        clSLM._last_percent.clear()
+        for count in range(0, 100):
+            clSLM._download_progress_hook("T", count, 10, 10000)       # 100 blocks of 10 bytes in 10 000: 1 % per 10 blocks
+        assert out.getvalue().count("DOWNLOAD") == 10

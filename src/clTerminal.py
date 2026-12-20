@@ -377,9 +377,10 @@ class TerminalManager:
             elif CURRENT_OS == "windows":
                 try:
                     import ctypes
-                    # VK_MEDIA_PLAY_PAUSE is a toggle -- best-effort, no dedicated pause key.
-                    ctypes.windll.user32.keybd_event(0xB3, 0, 0x0001, 0)
-                    ctypes.windll.user32.keybd_event(0xB3, 0, 0x0001 | 0x0002, 0)
+                    # VK_MEDIA_PLAY_PAUSE is a toggle, so it is only sent when something is playing (otherwise "turn off the screen" would start the music).
+                    if self._something_is_playing_windows():
+                        ctypes.windll.user32.keybd_event(0xB3, 0, 0x0001, 0)
+                        ctypes.windll.user32.keybd_event(0xB3, 0, 0x0001 | 0x0002, 0)
                     HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, MONITOR_OFF = 0xFFFF, 0x0112, 0xF170, 2
                     # Post, never SendMessage: a broadcast waits for every top-level window to answer, and one hung window blocked this whole service.
                     ctypes.windll.user32.PostMessageW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, MONITOR_OFF)
@@ -405,6 +406,14 @@ class TerminalManager:
                     return False, f"Failed to power up monitor: {e}"
             return False, "Eco mode off not supported on this OS."
         return False, "Invalid power command."
+
+    def _something_is_playing_windows(self) -> bool:
+        """Any media session playing right now; False when that cannot be read (better to leave the music alone than to start it)."""
+        try:
+            return any(s.get("status") == "Playing" for s in self._list_windows_media_sessions().values())
+        except Exception as e:                                    # noqa: BLE001
+            logging.warning(f"Could not read the media sessions: {e}")
+            return False
 
     def _handle_media(self, action: str) -> Tuple[bool, str]:
         if CURRENT_OS == "windows":

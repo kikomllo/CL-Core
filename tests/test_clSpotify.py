@@ -2123,3 +2123,25 @@ class TestPlaybackDeviceMenu:
         src = open(clSpotify.__file__, encoding="utf-8").read()
         assert "volume" in clSpotify.VOICE_STATE_ACTIONS
         assert 'action_cmd in VOICE_STATE_ACTIONS and not payload.get("silent")' in src
+
+
+class TestPlaySomeMusic:
+    """"Play some music" is not a search for the word "music": it just plays (resumes)."""
+
+    @pytest.mark.parametrize("query", ["music", "Some Music", "something", " songs "])
+    def test_a_generic_request_resumes_instead_of_searching(self, spotify_manager, mocker, query):
+        search = mocker.patch.object(spotify_manager, "_play_track_fuzzy")
+        mocker.patch.object(spotify_manager, "_get_active_device", return_value="dev")
+        mocker.patch.object(spotify_manager.sp, "start_playback")
+        assert spotify_manager.execute_command("play", search_query=query)[0] is True
+        search.assert_not_called()
+
+    def test_a_real_query_still_searches(self, spotify_manager, mocker):
+        search = mocker.patch.object(spotify_manager, "_play_track_fuzzy", return_value=(True, "ok"))
+        spotify_manager.execute_command("play", search_query="daft punk")
+        search.assert_called_once()
+
+    def test_a_named_track_called_music_still_searches(self, spotify_manager, mocker):
+        search = mocker.patch.object(spotify_manager, "_play_track_fuzzy", return_value=(True, "ok"))
+        spotify_manager.execute_command("play", track_name="Music", search_query="music")
+        search.assert_called_once()

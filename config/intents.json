@@ -972,7 +972,10 @@
       "add to todo list",
       "add to to-do list",
       "add to my todo list",
-      "add to my to-do list"
+      "add to my to-do list",
+      "todo list",
+      "to-do list",
+      "to do list"
     ],
     "templates": [
       "add {task} to my todo list",
@@ -980,7 +983,9 @@
       "add {task} to my to-do list",
       "add {task} to the to-do list",
       "add to the todo list {task}",
-      "add to my todo list {task}"
+      "add to my todo list {task}",
+      "add {task} to my to do list",
+      "add {task} to the to do list"
     ],
     "action_id": "todo.create"
   },
@@ -988,13 +993,16 @@
     "priority_words": [
       "todo list",
       "to-do list",
-      "what is on my todo list"
+      "what is on my todo list",
+      "to do list"
     ],
     "templates": [
       "show my todo list",
       "what is on my todo list",
       "read my todo list",
-      "list my todos"
+      "list my todos",
+      "show my to do list",
+      "what is on my to do list"
     ],
     "action_id": "todo.list"
   },
