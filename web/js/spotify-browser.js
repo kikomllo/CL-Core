@@ -7,6 +7,7 @@ import { savedChoice } from "./session-model.js";
 import * as M from "./spotify-model.js";
 
 const ctl = (payload) => bridge.act("spotify.control", payload);       // the payloads are made (silent) by the model
+const DRAG_PX = 6, EDGE_PX = 30, SCROLL_STEP = 14;      // a drag starts after 6 px; within 30 px of the list's edge it scrolls
 const DEBOUNCE_MS = 350;       // after the last keystroke, before Spotify is asked
 const SILENT_MS = 8000;        // the service did not answer the library request (the first call after a start took 4.6 s when measured)
 const TOAST_MS = 2600;
@@ -75,10 +76,58 @@ export const spotifyWindow = {
       if (a) ctl({ action: "playlist_tracks", ...a, silent: true });
       render();
     }
-    function move(row, dir) {
-      const p = M.movePayload(state, row.index, dir); if (!p) return;
-      lastActAt = Date.now(); lastMoveAt = lastActAt; ctl(p); M.applyMove(state, row.index, dir); render();
+    function move(row, to) {
+      const p = M.movePayload(state, row.index, to); if (!p) return;
+      lastActAt = Date.now(); lastMoveAt = lastActAt; ctl(p); M.applyMove(state, row.index, to); render();
     }
+    // Drag a song to a new place (pointer events, so the row follows the pointer and the list scrolls at its edges). Under DRAG_PX it stays a click.
+    let drag = null;
+    const trackEls = () => rowEls.filter((r) => r.row.kind === "track").map((r) => r.el);
+    function dragStart(e, row, el) {
+      if (e.button !== 0 || drag || e.target.closest(".sb-acts") || !M.canReorder(state)) return;
+      drag = { row, el, y0: e.clientY, y: e.clientY, s0: scroll.scrollTop, on: false, slot: row.index, line: null, timer: 0 };
+      window.addEventListener("pointermove", dragMove); window.addEventListener("pointerup", dragEnd);
+      window.addEventListener("pointercancel", dragStop); window.addEventListener("keydown", dragKey, true);
+    }
+    function dragMove(e) {
+      const d = drag; if (!d) return;
+      d.y = e.clientY;
+      if (!d.on) {
+        if (Math.abs(d.y - d.y0) < DRAG_PX) return;
+        d.on = true; d.el.classList.add("dragging"); scroll.classList.add("reordering");
+        d.line = h("div", { class: "sb-drop" }); scroll.append(d.line);
+        d.timer = setInterval(dragEdge, 30);
+      }
+      dragPlace();
+    }
+    function dragEdge() {            // near the top or bottom of the list: it scrolls under the pointer
+      const d = drag, r = scroll.getBoundingClientRect(); if (!d) return;
+      if (d.y < r.top + EDGE_PX) scroll.scrollTop -= SCROLL_STEP; else if (d.y > r.bottom - EDGE_PX) scroll.scrollTop += SCROLL_STEP; else return;
+      dragPlace();
+    }
+    function dragPlace() {
+      const d = drag, els = trackEls(); if (!d || !d.on || !els.length) return;
+      const top = scroll.getBoundingClientRect().top;
+      d.slot = M.dropSlot(els.map((el) => el.offsetTop + el.offsetHeight / 2), d.y - top + scroll.scrollTop);
+      d.el.style.transform = `translateY(${d.y - d.y0 + scroll.scrollTop - d.s0}px)`;
+      const last = els[els.length - 1];
+      d.line.style.top = `${(d.slot < els.length ? els[d.slot].offsetTop - 1 : last.offsetTop + last.offsetHeight + 1)}px`;
+    }
+    function dragStop() {
+      const d = drag; if (!d) return;
+      drag = null; clearInterval(d.timer);
+      window.removeEventListener("pointermove", dragMove); window.removeEventListener("pointerup", dragEnd);
+      window.removeEventListener("pointercancel", dragStop); window.removeEventListener("keydown", dragKey, true);
+      d.el.classList.remove("dragging"); d.el.style.transform = ""; scroll.classList.remove("reordering"); if (d.line) d.line.remove();
+      return d;
+    }
+    function dragEnd() {
+      const d = dragStop(); if (!d || !d.on) return;
+      const swallow = (ev) => { ev.stopPropagation(); ev.preventDefault(); };          // the click that ends a drag must not start the song
+      window.addEventListener("click", swallow, { capture: true, once: true }); setTimeout(() => window.removeEventListener("click", swallow, true), 0);
+      const to = M.slotToIndex(d.row.index, d.slot); if (to !== null) move(d.row, to);
+    }
+    function dragKey(e) { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); dragStop(); } }
     function back() { M.closePlaylist(state); render(); }
     function setTab(tab) {
       if (state.tab === tab) return;
@@ -131,11 +180,10 @@ export const spotifyWindow = {
       const fill = () => acts.append(...[        // append() would write a null as the text "null": only the buttons that apply
         roundBtn("play.svg", "Play", "play", () => play(row)),
         row.canQueue && roundBtn("add.svg", "Add to queue", "", () => queue(row), 13),
-        row.kind === "track" && M.canMove(state, row.index, -1) && roundBtn("chevron_up.svg", "Move up in the playlist", "mv", () => move(row, -1), 14),
-        row.kind === "track" && M.canMove(state, row.index, 1) && roundBtn("chevron_down.svg", "Move down in the playlist", "mv", () => move(row, 1), 14),
         row.canOpen && roundBtn("chevron_right.svg", "Open playlist", "", () => openPlaylist(row), 14),
         row.locked && roundBtn("lock.svg", "Spotify doesn't share this playlist's songs", "locked", () => openPlaylist(row))].filter(Boolean));
       el.addEventListener("pointerenter", fill, { once: true }); el.addEventListener("focusin", () => { if (!acts.firstChild) fill(); }, { once: true });
+      if (row.kind === "track" && M.canReorder(state)) { el.classList.add("movable"); el.addEventListener("pointerdown", (e) => dragStart(e, row, el)); }
       el._row = row; rowEls.push({ row, el });
       return el;
     }
@@ -194,6 +242,9 @@ export const spotifyWindow = {
       } else if (e.key === "Enter" && e.shiftKey && e.target.closest) {            // Shift+Enter on a song: add it to the queue
         const row = e.target.closest(".sb-row")?._row;
         if (row && row.canQueue) { e.preventDefault(); queue(row); }
+      } else if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {            // the keyboard way to reorder: Alt+Up / Alt+Down on a focused song
+        const row = e.target.closest?.(".sb-row")?._row, to = row ? row.index + (e.key === "ArrowDown" ? 1 : -1) : -1;
+        if (row && row.kind === "track" && M.movePayload(state, row.index, to)) { e.preventDefault(); move(row, to); mains()[to]?.focus(); }
       } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         const list = mains(), i = list.indexOf(document.activeElement), next = e.key === "ArrowDown" ? i + 1 : i - 1;
         if (!list.length) return;

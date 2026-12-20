@@ -1,6 +1,6 @@
 # Spotify: reorder tracks from the Up Next drawer — plan
 
-Status: **built and run live (2026-12-20), then moved**: first as ▲/▼ on Up Next rows (`move_queue_item`), now as ▲/▼ on the songs of an open playlist in the Spotify Browser (`move_playlist_item`; the Up Next version was removed: with shuffle it could not work and the playlist is the thing being edited, so it belongs where the playlist is shown). Everything below about *Up Next* is the history of the first version; `docs/context/spotify.md` has the current contract. Drag-and-drop is not built. Written 2026-11-18.
+Status: **built and run live (2026-12-20), then moved**: first as ▲/▼ on Up Next rows (`move_queue_item`), now as drag and drop on the songs of an open playlist in the Spotify Browser (`move_playlist_item`; the Up Next version was removed: with shuffle it could not work and the playlist is the thing being edited, so it belongs where the playlist is shown). Everything below about *Up Next* is the history of the first version; `docs/context/spotify.md` has the current contract. Playlist rows are reordered by drag and drop (Alt+Up/Down from the keyboard). Written 2026-11-18.
 
 ## What the Spotify API allows (checked against the docs)
 

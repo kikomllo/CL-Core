@@ -163,7 +163,7 @@ export function emptyState(state) {
 export function captionFor(state) {
   if (state.open) {
     const sg = state.songs;
-    return state.open.owned ? (sg.items.length ? `${songsText(sg.items.length)} shown${sg.hasMore ? ", more below" : ""}` : "") : "Songs not shared by Spotify";
+    return state.open.owned ? (sg.items.length ? `${songsText(sg.items.length)} shown${sg.hasMore ? ", more below" : ""}${canReorder(state) ? " · drag a song to reorder" : ""}` : "") : "Songs not shared by Spotify";
   }
   const lib = state.library;
   if (state.tab === "mine") {
@@ -200,25 +200,25 @@ export const libraryPayload = (force = false) => ({ action: "library", ...(force
 
 // ---------- reordering the songs of an open playlist (it edits the playlist itself, on every device) ----------
 
-/** May this song move one place up (-1) or down (+1)? Only in a playlist you can edit, when the service has the permission, and only past a neighbour we know the position of. */
-export function canMove(state, index, dir) {
-  const sg = state.songs, it = sg.items[index], other = sg.items[index + dir];
-  return !!(state.open && state.open.owned && sg.canReorder && it && other && Number.isInteger(it.pos) && Number.isInteger(other.pos));
-}
-/** The spotify.control payload that moves the song at `index` onto its neighbour's place, or null if it cannot move. Positions are the playlist's own (a hidden local file keeps its place). */
-export function movePayload(state, index, dir) {
-  if (!canMove(state, index, dir)) return null;
-  const it = state.songs.items[index], other = state.songs.items[index + dir];
+/** Can the songs of the open playlist be dragged into a new order? Only in a playlist you can edit, when the service has the permission. */
+export const canReorder = (state) => !!(state.open && state.open.owned && state.songs.canReorder && state.songs.items.length > 1);
+/** The spotify.control payload that moves the song at index `from` to where the song at index `to` is now, or null if it cannot. Positions are the playlist's own (a hidden local file keeps its place). */
+export function movePayload(state, from, to) {
+  const items = state.songs.items, it = items[from], other = items[to];
+  if (!canReorder(state) || from === to || !it || !other || !Number.isInteger(it.pos) || !Number.isInteger(other.pos)) return null;
   return { action: "move_playlist_item", playlist_id: state.open.id, uri: it.uri, from_pos: it.pos, to_pos: other.pos, silent: true };
 }
-/** Shows the move at once: swaps the two rows and renumbers what Spotify will renumber (the song takes the neighbour's place, the neighbour shifts one the other way). Returns the song's new index. */
-export function applyMove(state, index, dir) {
-  const items = state.songs.items, it = items[index], other = items[index + dir];
-  const at = other.pos;
-  it.pos = at; other.pos = at - dir;
-  items[index] = other; items[index + dir] = it;
-  return index + dir;
+/** Shows the move at once: the song takes the other's place and every song it passed shifts one the other way, as Spotify will renumber them. Returns the song's new index. */
+export function applyMove(state, from, to) {
+  const items = state.songs.items, it = items[from], at = items[to].pos, dir = to > from ? 1 : -1;
+  for (let k = from + dir; k !== to + dir; k += dir) items[k].pos -= dir;
+  it.pos = at; items.splice(from, 1); items.splice(to, 0, it);
+  return to;
 }
+/** The gap (0 = before the first row, n = after the last) the pointer is nearest, given the vertical middle of every row and the pointer's y. */
+export function dropSlot(mids, y) { let s = 0; while (s < mids.length && y > mids[s]) s++; return s; }
+/** Where the dragged row ends up when dropped in `slot`; null when that is where it already is. */
+export function slotToIndex(from, slot) { const to = slot > from ? slot - 1 : slot; return to === from ? null : to; }
 
 export const startedText = (row) => `Playing “${row.title}”`;
 export const queuedText = (row) => `Added “${row.title}” to the queue`;

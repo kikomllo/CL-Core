@@ -261,42 +261,83 @@ class TestWiring:
 class TestReorderingSongs:
     OPEN = """const s = M.createState(); const pl = {id: "p", uri: "spotify:playlist:p", name: "P", owned: true, mine: true};
       const a = M.beginSongs(s, pl, 0);
-      M.applySongs(s, {request_id: a.request_id, offset: 0, can_reorder: %s, items: [{uri: "u1", title: "1", pos: 0}, {uri: "u2", title: "2", pos: 1}, {uri: "u3", title: "3", pos: 4}]});"""
+      M.applySongs(s, {request_id: a.request_id, offset: 0, can_reorder: %s, items: [{uri: "u1", title: "1", pos: 0}, {uri: "u2", title: "2", pos: 1}, {uri: "u3", title: "3", pos: 4}, {uri: "u4", title: "4", pos: 5}]});"""
+
+    def go(self, js, can="true"):
+        return run(self.OPEN % can + js)
 
     def test_the_payload_names_the_playlist_the_song_and_both_places(self):
-        r = run(self.OPEN % "true" + "console.log(JSON.stringify(M.movePayload(s, 0, 1)));")
+        r = self.go("console.log(JSON.stringify(M.movePayload(s, 0, 1)));")
         assert r == {"action": "move_playlist_item", "playlist_id": "p", "uri": "u1", "from_pos": 0, "to_pos": 1, "silent": True}
 
-    def test_a_song_next_to_a_hidden_local_file_moves_onto_the_neighbours_real_place(self):
-        r = run(self.OPEN % "true" + "console.log(JSON.stringify(M.movePayload(s, 2, -1)));")
-        assert (r["from_pos"], r["to_pos"]) == (4, 1)
+    def test_a_song_dropped_far_away_lands_on_the_real_place_of_the_row_it_took(self):
+        r = self.go("console.log(JSON.stringify(M.movePayload(s, 3, 0)));")           # the last song to the top
+        assert (r["uri"], r["from_pos"], r["to_pos"]) == ("u4", 5, 0)
+        r = self.go("console.log(JSON.stringify(M.movePayload(s, 0, 2)));")           # the first down past a hidden local file: the third's place is 4
+        assert (r["from_pos"], r["to_pos"]) == (0, 4)
 
-    def test_the_ends_have_no_move_past_them(self):
-        r = run(self.OPEN % "true" + "console.log(JSON.stringify([M.canMove(s, 0, -1), M.canMove(s, 2, 1), M.canMove(s, 1, -1), M.canMove(s, 1, 1)]));")
-        assert r == [False, False, True, True]
+    def test_nothing_moves_to_where_it_is_or_to_a_row_that_is_not_there(self):
+        assert self.go("console.log(JSON.stringify([M.movePayload(s, 1, 1), M.movePayload(s, 1, 9), M.movePayload(s, -1, 1)]));") == [None, None, None]
 
     def test_without_the_permission_or_on_a_playlist_you_cannot_edit_nothing_moves(self):
-        assert run(self.OPEN % "false" + "console.log(JSON.stringify(M.movePayload(s, 0, 1)));") is None
-        assert run(self.OPEN % "true" + "s.open.owned = false; console.log(JSON.stringify(M.movePayload(s, 0, 1)));") is None
+        assert self.go("console.log(JSON.stringify([M.canReorder(s), M.movePayload(s, 0, 1)]));", "false") == [False, None]
+        assert self.go("s.open.owned = false; console.log(JSON.stringify(M.canReorder(s)));") is False
+
+    def test_a_playlist_of_one_song_has_nothing_to_reorder(self):
+        assert self.go("s.songs.items.length = 1; console.log(JSON.stringify(M.canReorder(s)));") is False
 
     def test_a_move_down_shows_at_once_and_renumbers_like_spotify_does(self):
-        r = run(self.OPEN % "true" + "const at = M.applyMove(s, 1, 1); console.log(JSON.stringify([at, s.songs.items.map(x => [x.uri, x.pos])]));")
-        assert r == [2, [["u1", 0], ["u3", 3], ["u2", 4]]]
+        r = self.go("const at = M.applyMove(s, 0, 2); console.log(JSON.stringify([at, s.songs.items.map(x => [x.uri, x.pos])]));")
+        assert r == [2, [["u2", 0], ["u3", 3], ["u1", 4], ["u4", 5]]]
 
-    def test_a_move_up_renumbers_the_neighbour_one_place_down(self):
-        r = run(self.OPEN % "true" + "const at = M.applyMove(s, 1, -1); console.log(JSON.stringify([at, s.songs.items.map(x => [x.uri, x.pos])]));")
-        assert r == [0, [["u2", 0], ["u1", 1], ["u3", 4]]]
+    def test_a_move_up_renumbers_the_songs_it_passed_one_place_down(self):
+        r = self.go("const at = M.applyMove(s, 3, 1); console.log(JSON.stringify([at, s.songs.items.map(x => [x.uri, x.pos])]));")
+        assert r == [1, [["u1", 0], ["u4", 1], ["u2", 2], ["u3", 5]]]
+
+    def test_a_second_move_straight_after_still_names_the_right_places(self):
+        r = self.go("M.applyMove(s, 0, 1); console.log(JSON.stringify(M.movePayload(s, 1, 0)));")      # u1 went below u2; dragging it back up
+        assert (r["uri"], r["from_pos"], r["to_pos"]) == ("u1", 1, 0)
 
     def test_the_rows_know_their_index_and_place(self):
-        r = run(self.OPEN % "true" + "console.log(JSON.stringify(M.songRows(s).map(x => [x.index, x.pos])));")
-        assert r == [[0, 0], [1, 1], [2, 4]]
+        assert self.go("console.log(JSON.stringify(M.songRows(s).map(x => [x.index, x.pos])));") == [[0, 0], [1, 1], [2, 4], [3, 5]]
 
-    def test_the_window_wires_the_buttons_and_undoes_a_refused_move(self):
+    def test_the_caption_tells_how_to_reorder_only_when_it_can_be_done(self):
+        assert "drag a song to reorder" in self.go("console.log(JSON.stringify(M.captionFor(s)));")
+        assert "drag" not in self.go("console.log(JSON.stringify(M.captionFor(s)));", "false")
+
+
+@needs_node
+class TestDropPlace:
+    def test_the_gap_is_the_one_before_the_first_row_whose_middle_is_below_the_pointer(self):
+        assert run("console.log(JSON.stringify([-5, 10, 31, 59, 200].map(y => M.dropSlot([20, 40, 60], y))));") == [0, 0, 1, 2, 3]
+
+    def test_dropping_where_the_song_already_is_is_no_move(self):
+        assert run("console.log(JSON.stringify([M.slotToIndex(2, 2), M.slotToIndex(2, 3)]));") == [None, None]
+
+    def test_a_drop_below_means_one_less_because_the_song_leaves_its_own_place(self):
+        assert run("console.log(JSON.stringify([M.slotToIndex(0, 3), M.slotToIndex(3, 0), M.slotToIndex(1, 4)]));") == [2, 0, 3]
+
+
+class TestDragWiring:
+    def test_a_song_row_of_an_editable_playlist_can_be_dragged_and_the_click_that_ends_a_drag_is_swallowed(self):
         js = read("web", "js", "spotify-browser.js")
-        assert 'M.canMove(state, row.index, -1)' in js and 'chevron_up.svg' in js and 'chevron_down.svg' in js
-        assert "M.applyMove(state, row.index, dir)" in js
+        assert 'addEventListener("pointerdown", (e) => dragStart(e, row, el))' in js and "M.canReorder(state)" in js
+        assert "M.slotToIndex(d.row.index, d.slot)" in js and "ev.stopPropagation()" in js and "capture: true, once: true" in js
+
+    def test_the_buttons_on_a_row_do_not_start_a_drag_and_escape_cancels_one(self):
+        js = read("web", "js", "spotify-browser.js")
+        assert 'e.target.closest(".sb-acts")' in js and 'if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); dragStop(); }' in js
+
+    def test_the_keyboard_can_reorder_too(self):
+        assert "e.altKey && (e.key" in read("web", "js", "spotify-browser.js")
+
+    def test_a_refused_move_reloads_the_playlist(self):
+        js = read("web", "js", "spotify-browser.js")
         assert "lastMoveAt" in js and 'action: "playlist_tracks"' in js.split("a refused move")[0].split("lastMoveAt = 0")[-1]
-        assert os.path.exists(os.path.join(ROOT, "assets", "icons", "chevron_up.svg")) and os.path.exists(os.path.join(ROOT, "assets", "icons", "chevron_down.svg"))
+
+    def test_the_drop_line_and_the_dragged_row_are_styled(self):
+        css = read("web", "css", "28-spotify-browser.css")
+        assert ".sb-drop" in css and ".sb-row.dragging" in css and "position: relative; flex: 1" in css
 
     def test_the_up_next_drawer_has_no_reorder_arrows(self):
         media = read("web", "js", "media.js")
