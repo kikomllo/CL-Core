@@ -30,3 +30,19 @@ class TestVolumeOnDevicesThatCannotSetIt:
     def test_the_fader_is_disabled_with_a_reason_when_the_status_says_so(self):
         assert 'if ("can_volume" in d)' in MEDIA and "vol.disabled = muteBtn.disabled = !can" in MEDIA
         assert "Spotify cannot change the volume of this device from here" in MEDIA
+
+
+class TestReorderArrows:
+    def test_the_arrows_only_exist_when_the_backend_says_reordering_is_allowed(self):
+        assert "d.reorderable && it.uri" in MEDIA
+
+    def test_a_move_sends_both_indices_and_says_it_changes_the_playlist(self):
+        assert 'ctl({ action: "move_queue_item", uri: it.uri, from_index: from, to_index: to })' in MEDIA
+        assert "changes the playlist" in MEDIA
+
+    def test_a_refusal_from_spotify_is_shown_in_the_caption(self):
+        assert 'bridge.on("jarvis/feedback"' in MEDIA and "qCaption.textContent = d.message" in MEDIA
+
+    def test_the_arrows_are_not_a_button_inside_the_row_button(self):
+        row = MEDIA.split('const row = h("button", { class: "q-row"')[1].split("row.onclick")[0]
+        assert 'role: "button"' in row and 'h("button"' not in row

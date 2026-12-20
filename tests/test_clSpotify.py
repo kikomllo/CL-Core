@@ -2199,3 +2199,104 @@ class TestReportedVolume:
     def test_without_a_duck_the_real_volume_is_shown(self, spotify_manager):
         spotify_manager.pre_duck_volume = None
         assert spotify_manager.reported_volume(48) == 48 and spotify_manager.reported_volume("Unknown") == 100
+
+
+class TestMoveQueueItem:
+    """Up Next reorder = moving the track inside the playing playlist (docs/spotify_reorder_plan.md; the client follows a playlist edit, checked live)."""
+    PLAYLIST = ["now", "a", "b", "c", "d", "e"]                       # position 0 is playing; Up Next is a, b, c, d, e
+
+    @pytest.fixture
+    def m(self, spotify_manager, mocker):
+        spotify_manager.REORDER_SETTLE_SECONDS = 0
+        self.write = mocker.MagicMock()
+        self.write.playlist_reorder_items.return_value = {"snapshot_id": "snap2"}
+        mocker.patch.object(spotify_manager, "_write_client", return_value=self.write)
+        mocker.patch.object(spotify_manager, "_get_current_playback", return_value={
+            "context": {"type": "playlist", "uri": "spotify:playlist:PL"}, "shuffle_state": False, "item": {"uri": "spotify:track:now"}})
+        mocker.patch.object(spotify_manager.sp, "playlist", return_value={"owner": {"id": "me"}, "collaborative": False, "snapshot_id": "snap1"})
+        mocker.patch.object(spotify_manager.sp, "current_user", return_value={"id": "me"})
+        self.items = mocker.patch.object(spotify_manager.sp, "playlist_items", return_value={
+            "items": [{"item": {"uri": f"spotify:track:{n}"}} for n in self.PLAYLIST], "next": None})
+        mocker.patch.object(spotify_manager.sp, "queue", return_value=_queue_response("a", "b", "c", "d", "e", current="now"))
+        spotify_manager.refresh_queue()
+        return spotify_manager
+
+    def uri(self, n):
+        return f"spotify:track:{n}"
+
+    def test_moving_down_inserts_before_the_row_after_the_target(self, m):
+        assert m.execute_command("move_queue_item", uri=self.uri("a"), from_index=0, to_index=2)[0] is True
+        self.write.playlist_reorder_items.assert_called_once_with("PL", range_start=1, insert_before=4, range_length=1, snapshot_id="snap1")
+
+    def test_moving_up_inserts_before_the_target(self, m):
+        m.execute_command("move_queue_item", uri=self.uri("d"), from_index=3, to_index=1)
+        self.write.playlist_reorder_items.assert_called_once_with("PL", range_start=4, insert_before=2, range_length=1, snapshot_id="snap1")
+
+    def test_the_second_move_needs_no_read_of_the_playlist(self, m):
+        m.execute_command("move_queue_item", uri=self.uri("a"), from_index=0, to_index=1)       # now: b, a, c, d, e
+        assert self.items.call_count == 1
+        assert m._playlist_orders["PL"]["uris"][:4] == [self.uri("now"), self.uri("b"), self.uri("a"), self.uri("c")]
+        assert m._playlist_orders["PL"]["snapshot"] == "snap2"
+
+    def test_no_permission_says_how_to_get_it(self, m, mocker):
+        mocker.patch.object(m, "_write_client", return_value=None)
+        ok, msg = m.execute_command("move_queue_item", uri=self.uri("a"), from_index=0, to_index=1)
+        assert ok is False and "--auth-write" in msg
+
+    @pytest.mark.parametrize("playback, expected", [
+        ({"context": {"type": "album", "uri": "spotify:album:X"}, "shuffle_state": False, "item": {}}, "Only the songs of a playlist"),
+        ({"context": {"type": "playlist", "uri": "spotify:playlist:PL"}, "shuffle_state": True, "item": {}}, "Turn shuffle off")])
+    def test_other_contexts_and_shuffle_are_refused_before_any_edit(self, m, mocker, playback, expected):
+        mocker.patch.object(m, "_get_current_playback", return_value=playback)
+        ok, msg = m.execute_command("move_queue_item", uri=self.uri("a"), from_index=0, to_index=1)
+        assert ok is False and expected in msg
+        self.write.playlist_reorder_items.assert_not_called()
+
+    def test_a_playlist_that_is_not_yours_is_refused(self, m, mocker):
+        mocker.patch.object(m.sp, "playlist", return_value={"owner": {"id": "someone"}, "collaborative": False, "snapshot_id": "s"})
+        assert "not yours" in m.execute_command("move_queue_item", uri=self.uri("a"), from_index=0, to_index=1)[1]
+        self.write.playlist_reorder_items.assert_not_called()
+
+    def test_a_collaborative_playlist_is_allowed(self, m, mocker):
+        mocker.patch.object(m.sp, "playlist", return_value={"owner": {"id": "someone"}, "collaborative": True, "snapshot_id": "snap1"})
+        assert m.execute_command("move_queue_item", uri=self.uri("a"), from_index=0, to_index=1)[0] is True
+
+    def test_songs_queued_outside_the_playlist_are_not_guessed_at(self, m, mocker):
+        mocker.patch.object(m.sp, "queue", return_value=_queue_response("x", "a", "b", "c", "d", current="now"))      # "x" was added by hand
+        m.refresh_queue()
+        ok, msg = m.execute_command("move_queue_item", uri=self.uri("a"), from_index=1, to_index=2)
+        assert ok is False and "added outside the playlist" in msg
+        self.write.playlist_reorder_items.assert_not_called()
+
+    def test_a_stale_row_is_refused(self, m):
+        ok, msg = m.execute_command("move_queue_item", uri=self.uri("zzz"), from_index=0, to_index=1)
+        assert ok is False and "moved on" in msg
+
+    @pytest.mark.parametrize("args", [dict(from_index=1, to_index=1), dict(from_index=-1, to_index=1), dict(from_index=None, to_index=1)])
+    def test_a_move_that_is_not_one_is_refused(self, m, args):
+        assert m.execute_command("move_queue_item", uri=self.uri("a"), **args) == (False, "That move is not valid.")
+
+    def test_a_duplicate_of_the_playing_track_picks_the_right_position(self, m, mocker):
+        mocker.patch.object(m.sp, "playlist_items", return_value={"items": [{"item": {"uri": self.uri(n)}} for n in ["now", "a", "b", "c", "now", "a", "b", "c", "d", "e"]], "next": None})
+        m._playlist_orders.clear()
+        m.execute_command("move_queue_item", uri=self.uri("a"), from_index=0, to_index=1)
+        assert self.write.playlist_reorder_items.call_args.kwargs["range_start"] == 1             # the first "now" whose followers match Up Next
+
+    def test_spotify_saying_no_is_reported_and_forgets_the_cached_order(self, m):
+        import spotipy
+        self.write.playlist_reorder_items.side_effect = spotipy.exceptions.SpotifyException(403, -1, "forbidden")
+        ok, msg = m.execute_command("move_queue_item", uri=self.uri("a"), from_index=0, to_index=1)
+        assert ok is False and "cannot be changed" in msg and "PL" not in m._playlist_orders
+
+    def test_the_token_file_is_separate_and_never_started_as_a_login(self, spotify_manager, mocker, tmp_path):
+        spotify_manager.write_cache_path = str(tmp_path / "missing")
+        assert spotify_manager._write_client() is None
+        assert spotify_manager.queue_payload()["reorderable"] is False
+        (tmp_path / "present").write_text("{}")
+        spotify_manager.write_cache_path = str(tmp_path / "present")
+        assert spotify_manager.queue_payload()["reorderable"] is True
+
+    def test_the_actions_schema_lets_the_indices_through(self):
+        from utils.clActionRouter import ActionRouter
+        _, payload = ActionRouter().prepare("spotify.control", action="move_queue_item", uri="spotify:track:a", from_index=1, to_index=2, silent=True)
+        assert payload["from_index"] == 1 and payload["to_index"] == 2

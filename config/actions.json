@@ -224,7 +224,9 @@
         "context_uri": {"type": "string"},
         "offset_uri": {"type": "string"},
         "force": {"type": "boolean"},
-        "device_id": {"type": "string"}
+        "device_id": {"type": "string"},
+        "from_index": {"type": "integer"},
+        "to_index": {"type": "integer"}
       }
     }
   },

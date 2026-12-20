@@ -26,6 +26,7 @@ logs/
 
 # Caches
 .cache
+.cache-write
 assets/tts_*.mp3
 assets/tts_*_local.wav
 assets/ryan/

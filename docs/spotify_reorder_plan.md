@@ -1,6 +1,6 @@
 # Spotify: reorder tracks from the Up Next drawer — plan
 
-Status: **plan only, nothing implemented.** Written 2026-11-18, after the clickable Up Next rows (`play_queue_item`).
+Status: **iteration 1 built and run live (2026-12-20)**: hover arrows ▲/▼ on Up Next rows, `move_queue_item`, own write token. The spike showed the client follows a playlist reorder within ~2 s, so no playback action is needed. Drag-and-drop (iteration 2) is not built. Written 2026-11-18, after the clickable Up Next rows (`play_queue_item`).
 
 ## What the Spotify API allows (checked against the docs)
 
