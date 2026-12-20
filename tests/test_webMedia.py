@@ -24,3 +24,9 @@ class TestTabCircles:
     def test_the_circles_never_shrink_into_eggs(self):
         css = open(os.path.join(ROOT, "web", "css", "10-media.css"), encoding="utf-8").read()
         assert ".media .round { flex: none; aspect-ratio: 1; }" in css
+
+
+class TestVolumeOnDevicesThatCannotSetIt:
+    def test_the_fader_is_disabled_with_a_reason_when_the_status_says_so(self):
+        assert 'if ("can_volume" in d)' in MEDIA and "vol.disabled = muteBtn.disabled = !can" in MEDIA
+        assert "Spotify cannot change the volume of this device from here" in MEDIA

@@ -7,6 +7,7 @@
 .dot-toggle:hover { color: var(--accent-hover); } .dot-toggle.on { color: var(--accent); }
 .dot-toggle i { position: absolute; bottom: 0; left: 50%; margin-left: calc(-2 * var(--u)); width: calc(4 * var(--u)); height: calc(4 * var(--u)); border-radius: 50%; background: var(--accent); opacity: 0; }
 .dot-toggle.on i { opacity: 1; } .dot-toggle.pending { opacity: .55; } .dot-toggle.pending i { background: none; border: 1px solid var(--accent); }
+.fader.no-volume > * { opacity: .4; cursor: not-allowed; }
 .dev-menu { min-width: calc(180 * var(--u)); max-width: calc(280 * var(--u)); }
 .dev-menu button { display: flex; justify-content: space-between; align-items: baseline; gap: calc(12 * var(--u)); }
 .dev-menu .dev-on { color: var(--accent); font-weight: 800; }

@@ -2145,3 +2145,57 @@ class TestPlaySomeMusic:
         search = mocker.patch.object(spotify_manager, "_play_track_fuzzy", return_value=(True, "ok"))
         spotify_manager.execute_command("play", track_name="Music", search_query="music")
         search.assert_called_once()
+
+
+class TestDevicesWithoutVolumeControl:
+    """A phone cannot have its volume set through the Web API (403 "Cannot control device volume"): say so instead of failing on every duck and slider move."""
+    PHONE = {"is_playing": True, "device": {"id": "p", "name": "A51", "type": "Smartphone", "supports_volume": False, "volume_percent": 100}, "item": {"name": "x", "artists": [], "duration_ms": 1}}
+
+    def test_a_volume_command_explains_instead_of_failing(self, spotify_manager, mocker):
+        mocker.patch.object(spotify_manager, "_get_any_device", return_value="p")
+        mocker.patch.object(spotify_manager, "_get_current_playback", return_value=self.PHONE)
+        volume = mocker.patch.object(spotify_manager.sp, "volume")
+        ok, msg = spotify_manager.execute_command("volume", volume=40)
+        assert ok is False and "A51 does not allow volume changes" in msg
+        volume.assert_not_called()
+
+    def test_ducking_skips_it_without_calling_the_api(self, spotify_manager, mocker):
+        mocker.patch.object(spotify_manager, "_get_active_device", return_value="p")
+        mocker.patch.object(spotify_manager, "_get_current_playback", return_value=self.PHONE)
+        volume = mocker.patch.object(spotify_manager.sp, "volume")
+        assert spotify_manager.execute_command("duck")[0] is False
+        volume.assert_not_called()
+        assert spotify_manager.pre_duck_volume is None
+
+    def test_a_computer_still_gets_its_volume_set(self, spotify_manager, mocker):
+        computer = {**self.PHONE, "device": {"id": "c", "name": "PC", "supports_volume": True}}
+        mocker.patch.object(spotify_manager, "_get_any_device", return_value="c")
+        mocker.patch.object(spotify_manager, "_get_current_playback", return_value=computer)
+        volume = mocker.patch.object(spotify_manager.sp, "volume")
+        assert spotify_manager.execute_command("volume", volume=40)[0] is True
+        volume.assert_called_once_with(40, device_id="c")
+
+    def test_the_status_tells_the_page(self, spotify_manager, mocker):
+        mocker.patch.object(spotify_manager, "_get_current_playback", return_value=self.PHONE)
+        assert spotify_manager.status(lightweight=True, force_refresh=True)["can_volume"] is False
+        import clSpotify
+        payload = {}
+        clSpotify._add_playback_modes(payload, {"can_volume": False, "shuffle": None})
+        assert payload == {"can_volume": False}
+
+    def test_a_volume_403_from_spotify_gets_a_plain_message(self, spotify_manager, mocker):
+        import spotipy
+        mocker.patch.object(spotify_manager, "_get_any_device", return_value="c")
+        mocker.patch.object(spotify_manager, "_get_current_playback", return_value={"device": {"supports_volume": True}})
+        mocker.patch.object(spotify_manager.sp, "volume", side_effect=spotipy.exceptions.SpotifyException(403, -1, "Player command failed: Cannot control device volume"))
+        assert spotify_manager.execute_command("volume", volume=40) == (False, "This device does not allow volume changes from here. Use the device itself.")
+
+
+class TestReportedVolume:
+    def test_a_duck_does_not_leak_into_what_the_page_shows(self, spotify_manager):
+        spotify_manager.pre_duck_volume = 60
+        assert spotify_manager.reported_volume(48) == 60
+
+    def test_without_a_duck_the_real_volume_is_shown(self, spotify_manager):
+        spotify_manager.pre_duck_volume = None
+        assert spotify_manager.reported_volume(48) == 48 and spotify_manager.reported_volume("Unknown") == 100

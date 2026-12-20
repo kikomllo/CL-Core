@@ -91,6 +91,11 @@ export const mediaWindow = {
         st[key] = v;
       }
       showModes(); showPlay(); paint();
+      if ("can_volume" in d) {         // a phone (or any device Spotify cannot set the volume of) gets a fader that says so instead of one that does nothing
+        const can = d.can_volume !== false;
+        vol.disabled = muteBtn.disabled = !can; fader.classList.toggle("no-volume", !can);
+        fader.title = can ? "" : "Spotify cannot change the volume of this device from here";
+      }
       if (Number.isInteger(d.volume) && document.activeElement !== vol) {
         vol.value = d.volume; setFill(vol); setMute(d.volume);
         if (d.volume > 0) st.lastVol = d.volume;

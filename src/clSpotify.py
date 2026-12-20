@@ -38,7 +38,7 @@ if sys.platform == 'win32':
 
 def _add_playback_modes(payload: Dict[str, Any], status_data: Dict[str, Any]) -> None:
     """Carries shuffle/repeat from a status() result into a media_status payload when known."""
-    for key in ("shuffle", "repeat"):
+    for key in ("shuffle", "repeat", "can_volume"):
         if status_data.get(key) is not None:
             payload[key] = status_data[key]
 
@@ -519,6 +519,7 @@ class SpotifyManager:
                     "duration_ms": playback['item'].get("duration_ms", 0),
                     "shuffle": playback.get("shuffle_state"),
                     "repeat": playback.get("repeat_state"),
+                    "can_volume": playback.get("device", {}).get("supports_volume"),
                 }
 
             context_name = "None"
@@ -1021,6 +1022,8 @@ class SpotifyManager:
                 if not current_playback or not current_playback.get('is_playing'):
                     logging.info("[DUCK] Spotify is not currently playing. Skipping ducking.")
                     return False, "Not currently playing"
+                if current_playback.get("device", {}).get("supports_volume") is False:
+                    return False, "This device has no volume control"         # a phone: every attempt would be a 403
 
                 # Trust our own recent baseline over a possibly-stale API read
                 # -- but only for a few seconds, matching how long Spotify
@@ -1221,6 +1224,12 @@ class SpotifyManager:
         self._local_playing_state = was_playing
         self._last_state_change_time = time.time()
         return True, "Music moved to this device."
+
+    def reported_volume(self, raw) -> int:
+        """The volume the page should show: while a duck is active (a reply is being spoken) the real volume is temporarily lower, so the user's own is reported."""
+        if self.pre_duck_volume is not None:
+            return self.pre_duck_volume
+        return raw if isinstance(raw, int) else 100
 
     def list_devices(self) -> Dict[str, Any]:
         """The Spotify Connect devices for the media window's device menu."""
@@ -1501,6 +1510,9 @@ class SpotifyManager:
                 # dragging the volume slider start the music.
                 device = self._get_any_device()
                 if not device: return False, "Spotify is not active."
+                playing_on = (self._get_current_playback() or {}).get("device") or {}
+                if playing_on.get("supports_volume") is False:
+                    return False, f"{playing_on.get('name') or 'This device'} does not allow volume changes from here. Use the device itself."
                 clean_vol = max(0, min(100, volume))
                 self.sp.volume(clean_vol, device_id=device)
                 self.last_known_normal_volume = clean_vol
@@ -1513,6 +1525,8 @@ class SpotifyManager:
             if e.http_status == 429:
                 self._note_429(e)
             if e.http_status == 403:
+                if "volume" in str(e).lower():
+                    return False, "This device does not allow volume changes from here. Use the device itself."
                 if action == "play" and not any([track_name, artist_name, playlist_name, search_query, choice_index]):
                     # Verify actual state -- a bare 403 doesn't always mean "already playing".
                     try:
@@ -1617,7 +1631,7 @@ async def mqtt_service_listener(manager: SpotifyManager) -> None:
                                         "position": status_data.get("progress_ms", 0) / 1000.0,
                                         "duration": status_data.get("duration_ms", 0) / 1000.0,
                                         "status": "Playing" if status_data.get("is_playing") else "Paused",
-                                        "volume": raw_volume if isinstance(raw_volume, int) else 100
+                                        "volume": manager.reported_volume(raw_volume)
                                     }
                                     _add_playback_modes(refresh_payload, status_data)
                                     await mqtt_client.publish("jarvis/sys/media_status", json.dumps(refresh_payload))
@@ -1696,7 +1710,7 @@ async def mqtt_service_listener(manager: SpotifyManager) -> None:
                                                     "position": status_data.get("progress_ms", 0) / 1000.0,
                                                     "duration": status_data.get("duration_ms", 0) / 1000.0,
                                                     "status": "Playing" if status_data.get("is_playing") else "Paused",
-                                                    "volume": raw_volume if isinstance(raw_volume, int) else 100
+                                                    "volume": manager.reported_volume(raw_volume)
                                                 }
                                                 _add_playback_modes(refresh_payload, status_data)
                                                 async with aiomqtt.Client("localhost") as bg_client:
