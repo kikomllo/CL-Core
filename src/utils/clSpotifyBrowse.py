@@ -274,6 +274,12 @@ class SpotifyBrowser:
         self._search.set(key, {k: v for k, v in answer.items() if k != "request_id"})
         return answer
 
+    def note_snapshot(self, playlist_id: str, snapshot: Optional[str]) -> None:
+        """The playlist was edited here: its new snapshot id is what the songs cache is keyed on, so the next read is of the new order."""
+        known = self._known.get(playlist_id)
+        if known is not None and snapshot:
+            known["snapshot_id"] = snapshot
+
     # -- the songs of one playlist --
     def playlist_tracks(self, playlist_id: Any, offset: Any = 0, request_id: Any = None, is_current: Callable[[], bool] = lambda: True) -> Optional[Dict[str, Any]]:
         base = {"request_id": request_id, "playlist_id": playlist_id, "offset": 0, "items": [], "has_more": False, "next_offset": 0}
@@ -303,6 +309,6 @@ class SpotifyBrowser:
             if not is_current():
                 return None
         rows = raw.get("items") or []
-        answer = {**base, "items": [t for t in (trim_row(r) for r in rows) if t], "has_more": bool(raw.get("next")), "next_offset": off + len(rows)}
+        answer = {**base, "items": [{**t, "pos": off + i} for i, t in ((i, trim_row(r)) for i, r in enumerate(rows)) if t], "has_more": bool(raw.get("next")), "next_offset": off + len(rows)}
         self._songs.set(key, {k: v for k, v in answer.items() if k != "request_id"})
         return answer

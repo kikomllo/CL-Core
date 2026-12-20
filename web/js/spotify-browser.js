@@ -15,7 +15,7 @@ export const spotifyWindow = {
   id: "widget_spotify_browser", title: "Spotify Browser", w: 520, h: 620,
   build(body) {
     const state = M.createState(savedChoice(loadUiState(), "spotify.tab", ["mine", "spotify"], "mine"));
-    let mediaTitle = "", playingKey = null, lastActAt = 0, alive = true, rowEls = [];
+    let mediaTitle = "", playingKey = null, lastActAt = 0, lastMoveAt = 0, alive = true, rowEls = [];
     let searchTimer, silentTimer, toastTimer;
 
     // ----- frame -----
@@ -75,6 +75,10 @@ export const spotifyWindow = {
       if (a) ctl({ action: "playlist_tracks", ...a, silent: true });
       render();
     }
+    function move(row, dir) {
+      const p = M.movePayload(state, row.index, dir); if (!p) return;
+      lastActAt = Date.now(); lastMoveAt = lastActAt; ctl(p); M.applyMove(state, row.index, dir); render();
+    }
     function back() { M.closePlaylist(state); render(); }
     function setTab(tab) {
       if (state.tab === tab) return;
@@ -127,6 +131,8 @@ export const spotifyWindow = {
       const fill = () => acts.append(...[        // append() would write a null as the text "null": only the buttons that apply
         roundBtn("play.svg", "Play", "play", () => play(row)),
         row.canQueue && roundBtn("add.svg", "Add to queue", "", () => queue(row), 13),
+        row.kind === "track" && M.canMove(state, row.index, -1) && roundBtn("chevron_up.svg", "Move up in the playlist", "mv", () => move(row, -1), 14),
+        row.kind === "track" && M.canMove(state, row.index, 1) && roundBtn("chevron_down.svg", "Move down in the playlist", "mv", () => move(row, 1), 14),
         row.canOpen && roundBtn("chevron_right.svg", "Open playlist", "", () => openPlaylist(row), 14),
         row.locked && roundBtn("lock.svg", "Spotify doesn't share this playlist's songs", "locked", () => openPlaylist(row))].filter(Boolean));
       el.addEventListener("pointerenter", fill, { once: true }); el.addEventListener("focusin", () => { if (!acts.firstChild) fill(); }, { once: true });
@@ -204,6 +210,7 @@ export const spotifyWindow = {
     const offFeedback = bridge.on("jarvis/feedback", (d) => {            // the window is silent: what went wrong is said here (only right after something was asked)
       if (!d || d.device !== "spotify" || d.status !== "error" || Date.now() - lastActAt > 6000) return;
       say(d.message || "Spotify could not do that.", true);
+      if (lastMoveAt && Date.now() - lastMoveAt < 6000 && state.open) { lastMoveAt = 0; const a = M.beginSongs(state, state.open, 0); if (a) ctl({ action: "playlist_tracks", ...a, silent: true }); render(); }      // a refused move: show the playlist as it really is
     });
 
     render();

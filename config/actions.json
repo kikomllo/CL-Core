@@ -225,8 +225,8 @@
         "offset_uri": {"type": "string"},
         "force": {"type": "boolean"},
         "device_id": {"type": "string"},
-        "from_index": {"type": "integer"},
-        "to_index": {"type": "integer"}
+        "from_pos": {"type": "integer"},
+        "to_pos": {"type": "integer"}
       }
     }
   },

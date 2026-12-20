@@ -194,30 +194,14 @@ export const mediaWindow = {
       qCaption.textContent = on ? what : !queueLoaded ? "Loading…" : queueTotal ? `${queueTotal} tracks, followed locally` : "Nothing queued.";
     };
     qRefresh.onclick = () => { queueBusy(true); ctl({ action: "queue_refresh" }); clearTimeout(queueTimer); queueTimer = setTimeout(() => queueBusy(false), 4000); };
-    // a move changes the playlist itself (every device sees it); the arrows only show when the backend has the permission, and a refusal is said in the caption
-    let moving = false;
-    const move = (e, it, from, to) => {
-      e.stopPropagation();
-      if (st.queueBusy || !it.uri) return;
-      moving = true; queueBusy(true, "moving in the playlist…"); clearTimeout(queueTimer); queueTimer = setTimeout(() => { moving = false; queueBusy(false); }, 8000);
-      ctl({ action: "move_queue_item", uri: it.uri, from_index: from, to_index: to });
-    };
-    const offMoveError = bridge.on("jarvis/feedback", (d) => {
-      if (!moving || !d || d.device !== "spotify" || d.status !== "error") return;
-      moving = false; clearTimeout(queueTimer); queueBusy(false); qCaption.textContent = d.message;
-    });
     const offQueue = bridge.on("jarvis/sys/spotify_queue", (d) => {
-      moving = false;
       const items = d.queue || []; queueLoaded = true; queueTotal = d.remaining ?? items.length;
       qRows.replaceChildren(...items.slice(0, 5).map((it, i) => {
         const row = h("button", { class: "q-row", disabled: !it.uri },
           h("span", { class: "dim q-n" }, String(i + 1)),
           h("span", { class: "q-info" }, h("span", { class: "q-t" }, it.title || "Unknown"), h("span", { class: "dim" }, it.artist || "")),
           i === 0 ? h("span", { class: "q-next" }, "NEXT") : null,
-          h("span", { class: "dim" }, fmt((it.duration_ms || 0) / 1000)),
-          d.reorderable && it.uri ? h("span", { class: "q-mv" },
-            i > 0 ? h("span", { role: "button", title: "Move up (changes the playlist)", "aria-label": "Move up in the playlist", onclick: (e) => move(e, it, i, i - 1) }, "▲") : h("span"),
-            i < Math.min(items.length, 5) - 1 ? h("span", { role: "button", title: "Move down (changes the playlist)", "aria-label": "Move down in the playlist", onclick: (e) => move(e, it, i, i + 1) }, "▼") : h("span")) : null);
+          h("span", { class: "dim" }, fmt((it.duration_ms || 0) / 1000)));
         row.onclick = () => {
           if (st.queueBusy || !it.uri) return;
           queueBusy(true, "switching…"); clearTimeout(queueTimer); queueTimer = setTimeout(() => queueBusy(false), 4000);
@@ -292,6 +276,6 @@ export const mediaWindow = {
 
     ctl({ action: "status" });
     setTimeout(() => fitHeight(body), 60);          // open at the height the content needs, not the default box
-    return { onClose() { alive = false; window.removeEventListener("windows-changed", showPl); clearInterval(tick); clearTimeout(queueTimer); closeDevMenu(); [offStatus, offQueue, offMoveError, offDev, offApps, offDevices].forEach(f => f()); } };
+    return { onClose() { alive = false; window.removeEventListener("windows-changed", showPl); clearInterval(tick); clearTimeout(queueTimer); closeDevMenu(); [offStatus, offQueue, offDev, offApps, offDevices].forEach(f => f()); } };
   },
 };

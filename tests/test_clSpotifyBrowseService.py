@@ -204,7 +204,7 @@ class TestHandleBrowse:
         mocker.patch.object(manager.browser, "playlist_tracks", return_value={"request_id": "r3", "items": []})
         client = MagicMock(publish=AsyncMock())
         await clSpotify.handle_browse(manager, client, {"action": "playlist_tracks", "playlist_id": "p1", "offset": 0, "request_id": "r3"})
-        assert published(client) == [("jarvis/sys/spotify_playlist", {"request_id": "r3", "items": []}, False)]
+        assert published(client) == [("jarvis/sys/spotify_playlist", {"request_id": "r3", "items": [], "can_reorder": True}, False)]
 
     @pytest.mark.asyncio
     async def test_a_crash_in_a_read_is_logged_not_raised(self, manager, mocker):
@@ -234,3 +234,15 @@ class TestWiring:
         text = open(os.path.join(os.path.dirname(__file__), "..", "src", "clSpotify.py"), encoding="utf-8").read()
         assert 'context_uri=payload.get("context_uri")' in text and 'offset_uri=payload.get("offset_uri")' in text
         assert '"play_queue_item", "play_uri"]' in text
+
+    @pytest.mark.asyncio
+    async def test_a_playlists_songs_say_whether_they_may_be_reordered(self, manager, mocker, tmp_path):
+        import clSpotify
+        mocker.patch.object(manager.browser, "playlist_tracks", return_value={"request_id": "r1", "items": [], "has_more": False})
+        client = MagicMock(publish=AsyncMock())
+        manager.write_cache_path = str(tmp_path / "none")
+        await clSpotify.handle_browse(manager, client, {"action": "playlist_tracks", "playlist_id": "p1", "request_id": "r1"})
+        (tmp_path / "token").write_text("{}")
+        manager.write_cache_path = str(tmp_path / "token")
+        await clSpotify.handle_browse(manager, client, {"action": "playlist_tracks", "playlist_id": "p1", "request_id": "r2"})
+        assert [a["can_reorder"] for _, a, _ in published(client)] == [False, True]

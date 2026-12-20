@@ -15,7 +15,7 @@ export const createState = (tab = "mine") => ({
   library: { loaded: false, playlists: [], error: null, retryAfter: 0, stale: false, partial: false, fetchedAt: 0 },
   search: { reqId: null, query: "", offset: 0, tracks: [], playlists: [], hasMore: false, loading: false, error: null, retryAfter: 0 },
   open: null,                           // the playlist row being looked into
-  songs: { reqId: null, items: [], hasMore: false, nextOffset: 0, loading: false, error: null, retryAfter: 0 },
+  songs: { reqId: null, items: [], hasMore: false, nextOffset: 0, loading: false, error: null, retryAfter: 0, canReorder: false },
   seq: 0,
 });
 
@@ -81,7 +81,7 @@ export function applySongs(state, p) {
   if (p.error) { sg.error = p.error; sg.retryAfter = p.retry_after || 0; return true; }
   const offset = p.offset || 0;
   sg.items = offset ? uniqueBy([...sg.items, ...(p.items || [])], "uri") : (p.items || []).filter(Boolean);
-  sg.hasMore = !!p.has_more; sg.error = null;
+  sg.hasMore = !!p.has_more; sg.error = null; sg.canReorder = !!p.can_reorder;
   sg.nextOffset = Number.isInteger(p.next_offset) ? p.next_offset : offset + (p.items || []).length;      // the service counts the rows it dropped (local files, episodes), the window must not
   return true;
 }
@@ -107,7 +107,7 @@ export const playlistRow = (p) => ({ kind: "playlist", key: p.uri || `pl:${p.id}
   owned: !!p.owned, canOpen: !!p.owned, locked: !p.owned, canQueue: false, raw: p });
 export const songRow = (t) => ({ kind: "song", key: t.uri, uri: t.uri, title: t.title, sub: [t.artist, t.album].filter(Boolean).join(" · "), meta: durationText(t.duration_ms),
   image: t.image || null, canOpen: false, locked: false, canQueue: true });
-export const trackRow = (t, i) => ({ kind: "track", key: t.uri, uri: t.uri, num: i + 1, title: t.title, sub: t.artist || "", meta: durationText(t.duration_ms), image: null, canOpen: false, locked: false, canQueue: true });
+export const trackRow = (t, i) => ({ kind: "track", key: t.uri, uri: t.uri, index: i, pos: t.pos, num: i + 1, title: t.title, sub: t.artist || "", meta: durationText(t.duration_ms), image: null, canOpen: false, locked: false, canQueue: true });
 
 /** The rows of the list view (not of a playlist): the filtered library, or the search results under their headings. */
 export function listRows(state) {
@@ -197,6 +197,28 @@ export const queuePayload = (row) => (row.canQueue ? { action: "queue_add", uri:
 /** Shuffle play of a playlist: shuffle on, then the playlist (the service handles them in order). */
 export const shufflePayloads = (playlist) => [{ action: "shuffle", enabled: true, silent: true }, { action: "play_uri", context_uri: playlist.uri, silent: true }];
 export const libraryPayload = (force = false) => ({ action: "library", ...(force ? { force: true } : {}), silent: true });
+
+// ---------- reordering the songs of an open playlist (it edits the playlist itself, on every device) ----------
+
+/** May this song move one place up (-1) or down (+1)? Only in a playlist you can edit, when the service has the permission, and only past a neighbour we know the position of. */
+export function canMove(state, index, dir) {
+  const sg = state.songs, it = sg.items[index], other = sg.items[index + dir];
+  return !!(state.open && state.open.owned && sg.canReorder && it && other && Number.isInteger(it.pos) && Number.isInteger(other.pos));
+}
+/** The spotify.control payload that moves the song at `index` onto its neighbour's place, or null if it cannot move. Positions are the playlist's own (a hidden local file keeps its place). */
+export function movePayload(state, index, dir) {
+  if (!canMove(state, index, dir)) return null;
+  const it = state.songs.items[index], other = state.songs.items[index + dir];
+  return { action: "move_playlist_item", playlist_id: state.open.id, uri: it.uri, from_pos: it.pos, to_pos: other.pos, silent: true };
+}
+/** Shows the move at once: swaps the two rows and renumbers what Spotify will renumber (the song takes the neighbour's place, the neighbour shifts one the other way). Returns the song's new index. */
+export function applyMove(state, index, dir) {
+  const items = state.songs.items, it = items[index], other = items[index + dir];
+  const at = other.pos;
+  it.pos = at; other.pos = at - dir;
+  items[index] = other; items[index + dir] = it;
+  return index + dir;
+}
 
 export const startedText = (row) => `Playing “${row.title}”`;
 export const queuedText = (row) => `Added “${row.title}” to the queue`;

@@ -255,3 +255,49 @@ class TestWiring:
     def test_the_icons_it_uses_exist(self):
         for name in re.findall(r'(?:icon|roundBtn)\("([a-z_]+\.svg)"', self.view + self.media):
             assert os.path.exists(os.path.join(ROOT, "assets", "icons", name)), name
+
+
+@needs_node
+class TestReorderingSongs:
+    OPEN = """const s = M.createState(); const pl = {id: "p", uri: "spotify:playlist:p", name: "P", owned: true, mine: true};
+      const a = M.beginSongs(s, pl, 0);
+      M.applySongs(s, {request_id: a.request_id, offset: 0, can_reorder: %s, items: [{uri: "u1", title: "1", pos: 0}, {uri: "u2", title: "2", pos: 1}, {uri: "u3", title: "3", pos: 4}]});"""
+
+    def test_the_payload_names_the_playlist_the_song_and_both_places(self):
+        r = run(self.OPEN % "true" + "console.log(JSON.stringify(M.movePayload(s, 0, 1)));")
+        assert r == {"action": "move_playlist_item", "playlist_id": "p", "uri": "u1", "from_pos": 0, "to_pos": 1, "silent": True}
+
+    def test_a_song_next_to_a_hidden_local_file_moves_onto_the_neighbours_real_place(self):
+        r = run(self.OPEN % "true" + "console.log(JSON.stringify(M.movePayload(s, 2, -1)));")
+        assert (r["from_pos"], r["to_pos"]) == (4, 1)
+
+    def test_the_ends_have_no_move_past_them(self):
+        r = run(self.OPEN % "true" + "console.log(JSON.stringify([M.canMove(s, 0, -1), M.canMove(s, 2, 1), M.canMove(s, 1, -1), M.canMove(s, 1, 1)]));")
+        assert r == [False, False, True, True]
+
+    def test_without_the_permission_or_on_a_playlist_you_cannot_edit_nothing_moves(self):
+        assert run(self.OPEN % "false" + "console.log(JSON.stringify(M.movePayload(s, 0, 1)));") is None
+        assert run(self.OPEN % "true" + "s.open.owned = false; console.log(JSON.stringify(M.movePayload(s, 0, 1)));") is None
+
+    def test_a_move_down_shows_at_once_and_renumbers_like_spotify_does(self):
+        r = run(self.OPEN % "true" + "const at = M.applyMove(s, 1, 1); console.log(JSON.stringify([at, s.songs.items.map(x => [x.uri, x.pos])]));")
+        assert r == [2, [["u1", 0], ["u3", 3], ["u2", 4]]]
+
+    def test_a_move_up_renumbers_the_neighbour_one_place_down(self):
+        r = run(self.OPEN % "true" + "const at = M.applyMove(s, 1, -1); console.log(JSON.stringify([at, s.songs.items.map(x => [x.uri, x.pos])]));")
+        assert r == [0, [["u2", 0], ["u1", 1], ["u3", 4]]]
+
+    def test_the_rows_know_their_index_and_place(self):
+        r = run(self.OPEN % "true" + "console.log(JSON.stringify(M.songRows(s).map(x => [x.index, x.pos])));")
+        assert r == [[0, 0], [1, 1], [2, 4]]
+
+    def test_the_window_wires_the_buttons_and_undoes_a_refused_move(self):
+        js = read("web", "js", "spotify-browser.js")
+        assert 'M.canMove(state, row.index, -1)' in js and 'chevron_up.svg' in js and 'chevron_down.svg' in js
+        assert "M.applyMove(state, row.index, dir)" in js
+        assert "lastMoveAt" in js and 'action: "playlist_tracks"' in js.split("a refused move")[0].split("lastMoveAt = 0")[-1]
+        assert os.path.exists(os.path.join(ROOT, "assets", "icons", "chevron_up.svg")) and os.path.exists(os.path.join(ROOT, "assets", "icons", "chevron_down.svg"))
+
+    def test_the_up_next_drawer_has_no_reorder_arrows(self):
+        media = read("web", "js", "media.js")
+        assert "move_queue_item" not in media and "q-mv" not in media

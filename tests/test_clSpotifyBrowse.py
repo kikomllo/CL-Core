@@ -344,3 +344,19 @@ class TestPlaylistTracks:
         blocked = B.SpotifyBrowser(sp, guard=lambda: False, cooldown_left=lambda: 2, clock=clock)
         assert blocked.playlist_tracks("p1", 0, "r2")["error"] == "rate_limited"
         assert sp.playlist_items.call_count == 0
+
+    def test_each_song_carries_its_place_in_the_playlist_even_after_dropped_rows(self, browser, sp):
+        browser.library()
+        r = browser.playlist_tracks("p1", 0, "r1")
+        assert [t["pos"] for t in r["items"]] == [0, 4]                  # the local file, the episode and the null kept their places
+
+    def test_a_later_page_counts_from_its_offset(self, browser, sp):
+        browser.library()
+        assert [t["pos"] for t in browser.playlist_tracks("p1", 50, "r1")["items"]] == [50, 54]
+
+    def test_an_edit_made_here_makes_the_next_read_fresh(self, browser, sp):
+        browser.library()
+        browser.playlist_tracks("p1", 0, "r1")
+        browser.note_snapshot("p1", "snap-new")
+        browser.playlist_tracks("p1", 0, "r2")
+        assert sp.playlist_items.call_count == 2

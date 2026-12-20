@@ -1307,7 +1307,7 @@ class SpotifyManager:
 
     def queue_payload(self, limit: int = 10) -> Dict[str, Any]:
         """What jarvis/sys/spotify_queue carries."""
-        return {"queue": self.queue.snapshot(limit), "remaining": self.queue.remaining, "reorderable": os.path.exists(self.write_cache_path)}
+        return {"queue": self.queue.snapshot(limit), "remaining": self.queue.remaining}
 
     WRITE_SCOPE = ("user-read-playback-state user-modify-playback-state playlist-read-private playlist-read-collaborative "
                    "playlist-modify-public playlist-modify-private")
@@ -1345,55 +1345,38 @@ class SpotifyManager:
                 return uris
         return None                                               # too long to follow safely
 
-    def move_queue_item(self, uri: Optional[str], from_index: Optional[int], to_index: Optional[int]) -> Tuple[bool, str]:
-        """Moves one Up Next row (`from_index` -> `to_index`, both counted in the Up Next list) by moving that track inside the playing playlist: the Web API has no
-        queue reorder, and the client follows a playlist edit within a couple of seconds (checked live). It changes the playlist itself, on every device."""
+    def move_playlist_item(self, playlist_id: Optional[str], uri: Optional[str], from_pos: Optional[int], to_pos: Optional[int]) -> Tuple[bool, str]:
+        """Moves one song of a playlist you own (or collaborate on) from position `from_pos` to where `to_pos` is now (positions as the playlist counts them, the ones
+        the Spotify Browser's `playlist_tracks` answer carries). It edits the playlist itself, on every device. The position must still hold `uri`, so a playlist edited
+        elsewhere since the window drew it is refused instead of moving the wrong song."""
         write = self._write_client()
         if write is None:
             return False, "Reordering needs a one-time permission: run python src/clSpotify.py --auth-write."
-        if not uri or from_index is None or to_index is None or from_index == to_index or min(from_index, to_index) < 0:
+        if (not isinstance(playlist_id, str) or not re.match(r"^[A-Za-z0-9]{1,64}$", playlist_id) or not uri or not isinstance(from_pos, int) or not isinstance(to_pos, int)
+                or isinstance(from_pos, bool) or isinstance(to_pos, bool) or from_pos == to_pos or min(from_pos, to_pos) < 0):
             return False, "That move is not valid."
-        playback = self._get_current_playback(force_refresh=True) or {}
-        context = playback.get("context") or {}
-        if context.get("type") != "playlist":
-            return False, "Only the songs of a playlist can be reordered."
-        if playback.get("shuffle_state"):
-            return False, "Turn shuffle off to reorder the queue."
-        playlist_id = context["uri"].split(":")[-1]
         try:
             info = self.sp.playlist(playlist_id, fields="owner.id,collaborative,snapshot_id")
             if self._my_user_id is None:
                 self._my_user_id = self.sp.current_user()["id"]
             if info["owner"]["id"] != self._my_user_id and not info.get("collaborative"):
                 return False, "That playlist is not yours, so it cannot be reordered."
-            if not self.queue.loaded and not self.refresh_queue():
-                return False, "Could not fetch the queue right now."
-            rows = self.queue.snapshot(max(from_index, to_index) + 1)
-            if max(from_index, to_index) >= len(rows) or rows[from_index].get("uri") != uri:
-                self.refresh_queue()
-                return False, "The queue moved on; try again."
             order = self._playlist_uris(playlist_id, info.get("snapshot_id"))
             if order is None:
                 return False, "That playlist is too long to reorder safely."
-            current = (playback.get("item") or {}).get("uri")
-            start = next((p for p, u in enumerate(order) if u == current and p + 1 + max(from_index, to_index) < len(order)
-                          and order[p + 1 + from_index] == uri and order[p + 1 + to_index] == rows[to_index].get("uri")), None)
-            if start is None:
-                return False, "The queue has songs added outside the playlist, so it cannot be reordered."
-            range_start = start + 1 + from_index
-            insert_before = start + 1 + to_index + (1 if to_index > from_index else 0)
-            result = write.playlist_reorder_items(playlist_id, range_start=range_start, insert_before=insert_before, range_length=1, snapshot_id=info.get("snapshot_id"))
+            if max(from_pos, to_pos) >= len(order) or order[from_pos] != uri:
+                self._playlist_orders.pop(playlist_id, None)
+                return False, "The playlist changed since it was opened. Open it again."
+            result = write.playlist_reorder_items(playlist_id, range_start=from_pos, insert_before=to_pos + (1 if to_pos > from_pos else 0), range_length=1,
+                                                  snapshot_id=info.get("snapshot_id"))
         except spotipy.exceptions.SpotifyException as e:
             self._playlist_orders.pop(playlist_id, None)
             return False, "That playlist cannot be changed." if e.http_status == 403 else f"Spotify refused the move: {e.msg}"
-        moved = order.pop(range_start)
-        order.insert(to_index + start + 1, moved)                  # what the playlist now looks like, so the next move needs no read
-        self._playlist_orders[playlist_id] = {"uris": order, "snapshot": (result or {}).get("snapshot_id")}
-        time.sleep(self.REORDER_SETTLE_SECONDS)                    # the client takes ~2 s to follow; the queue is read after that
-        self.refresh_queue()
+        snapshot = (result or {}).get("snapshot_id")
+        order.insert(to_pos, order.pop(from_pos))                  # what the playlist now looks like, so the next move needs no read
+        self._playlist_orders[playlist_id] = {"uris": order, "snapshot": snapshot}
+        self.browser.note_snapshot(playlist_id, snapshot)          # the songs the window re-reads are not the cached old order
         return True, "Moved in the playlist."
-
-    REORDER_SETTLE_SECONDS = 2.5
 
     def play_queue_item(self, uri: Optional[str], queue_index: Optional[int] = None) -> Tuple[bool, str]:
         """Jumps to a track in the up-next queue. The Web API has no "play this queue entry", and starting the uri
@@ -1455,7 +1438,7 @@ class SpotifyManager:
                         position_ms: Optional[int] = None, uri: Optional[str] = None,
                         queue_index: Optional[int] = None, context_uri: Optional[str] = None,
                         offset_uri: Optional[str] = None, device_id: Optional[str] = None,
-                        from_index: Optional[int] = None, to_index: Optional[int] = None) -> Tuple[bool, Any]:
+                        playlist_id: Optional[str] = None, from_pos: Optional[int] = None, to_pos: Optional[int] = None) -> Tuple[bool, Any]:
         """Clean router that delegates actions to the appropriate class helper methods."""
         self.last_command_local = False
         try:
@@ -1491,8 +1474,8 @@ class SpotifyManager:
             if action == "play_queue_item":
                 return self.play_queue_item(uri, queue_index)
 
-            if action == "move_queue_item":
-                return self.move_queue_item(uri, from_index, to_index)
+            if action == "move_playlist_item":
+                return self.move_playlist_item(playlist_id, uri, from_pos, to_pos)
             if action == "play_uri":                # the Spotify Browser window: a song, or a playlist (from one of its songs)
                 return self.play_uri(uri, context_uri, offset_uri)
             if action == "queue_add":
@@ -1663,6 +1646,8 @@ async def handle_browse(manager: SpotifyManager, mqtt_client, payload: Dict[str,
                 topic, retain = "jarvis/sys/spotify_search", False
             else:
                 answer = await asyncio.to_thread(manager.browser.playlist_tracks, payload.get("playlist_id"), payload.get("offset"), rid, is_current)
+                if answer is not None and "error" not in answer:
+                    answer = {**answer, "can_reorder": os.path.exists(manager.write_cache_path)}      # the window shows its move buttons only when the permission was granted
                 topic, retain = "jarvis/sys/spotify_playlist", False
         if answer is not None:
             await mqtt_client.publish(topic, json.dumps(answer), retain=retain)
@@ -1760,8 +1745,9 @@ async def mqtt_service_listener(manager: SpotifyManager) -> None:
                                 context_uri=payload.get("context_uri"),
                                 offset_uri=payload.get("offset_uri"),
                                 device_id=payload.get("device_id"),
-                                from_index=payload.get("from_index"),
-                                to_index=payload.get("to_index")
+                                playlist_id=payload.get("playlist_id"),
+                                from_pos=payload.get("from_pos"),
+                                to_pos=payload.get("to_pos")
                             )
                             
                             await mqtt_client.publish("jarvis/feedback", json.dumps({
@@ -1772,7 +1758,7 @@ async def mqtt_service_listener(manager: SpotifyManager) -> None:
                             }))
                             
                             # A jump that failed (the queue had moved on): send the refreshed queue so the drawer redraws instead of waiting.
-                            if not success and payload.get("action") in ("play_queue_item", "move_queue_item"):
+                            if not success and payload.get("action") == "play_queue_item":
                                 await mqtt_client.publish("jarvis/sys/spotify_queue", json.dumps(manager.queue_payload()), retain=True)
 
                             # --- Conditional Background Refresh ---
@@ -1784,7 +1770,7 @@ async def mqtt_service_listener(manager: SpotifyManager) -> None:
                                 if action_cmd in ["queue", "queue_refresh"]:
                                     await mqtt_client.publish("jarvis/sys/spotify_queue", json.dumps(manager.queue_payload()), retain=True)
                                     continue
-                                if action_cmd in ("play_queue_item", "move_queue_item"):     # the drawer drops the rows it jumped over (or shows the new order); the status refresh below follows
+                                if action_cmd == "play_queue_item":     # the drawer drops the rows it jumped over; the status refresh below follows
                                     await mqtt_client.publish("jarvis/sys/spotify_queue", json.dumps(manager.queue_payload()), retain=True)
 
                                 # 1. Duck and Unduck don't change track metadata. Skip refresh completely.
