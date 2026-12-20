@@ -2,6 +2,7 @@
 // Data: jarvis/sys/note/status {notes:[{id,title,text}]}; actions note.list/create/update/delete.
 import { bridge } from "./bridge.js";
 import { h, icon } from "./ui.js";
+import { noteCard } from "./notes-model.js";
 
 export const notesWindow = {
   id: "widget_notes", title: "Quick Notes", w: 380, h: 440,
@@ -9,7 +10,6 @@ export const notesWindow = {
     let notes = [], openId = null, openNext = false;
     const root = h("div", { class: "mod" });
     body.append(root);
-    const preview = (t) => (t || "").split("\n", 1)[0];
 
     function save() {
       if (openId == null) return;
@@ -37,10 +37,15 @@ export const notesWindow = {
         queueMicrotask(() => text.focus());
         return;
       }
-      const rows = notes.map(n => h("div", { class: "note-row", onclick: (e) => { if (!e.target.closest("button")) { openId = n.id; render(); } } },
-        h("div", { class: "note-top" }, h("span", { class: "mod-name" + (n.title ? "" : " dim") }, n.title || "New note"),
-          h("button", { class: "bare", title: "Delete note", "aria-label": "Delete note", onclick: () => del(n.id) }, icon("close.svg", { size: 12 }))),
-        preview(n.text) ? h("div", { class: "note-body" }, preview(n.text)) : null));
+      const now = new Date();
+      const rows = notes.map(n => {
+        const c = noteCard(n, now);
+        return h("div", { class: "note-row", onclick: (e) => { if (!e.target.closest("button")) { openId = n.id; render(); } } },
+          h("div", { class: "note-top" }, h("span", { class: "note-name" + (c.untitled ? " dim" : "") }, c.title),
+            h("button", { class: "bare", title: "Delete note", "aria-label": "Delete note", onclick: () => del(n.id) }, icon("close.svg", { size: 12 }))),
+          c.preview ? h("div", { class: "note-body" }, c.preview) : h("div", { class: "note-body dim" }, "Empty"),
+          h("div", { class: "note-meta dim" }, h("span", {}, c.when), c.words ? h("span", {}, `${c.words} word${c.words === 1 ? "" : "s"}`) : null));
+      });
       root.replaceChildren(
         h("div", { class: "mod-head" }, h("div", { class: "mod-title" }, "Notes", h("span", { class: "mod-count" }, notes.length ? String(notes.length) : "")),
           h("button", { class: "round sm add", title: "Add note", "aria-label": "Add note", onclick: () => { openNext = true; bridge.act("note.create", { text: "" }); } }, icon("add.svg", { size: 14 }))),

@@ -37,7 +37,65 @@ CURRENT_OS = platform.system().lower()
 # is live, and SMTC's own API exposes no PID either. Name/AUMID matching is
 # structurally impossible for these, so they're only matched via the
 # leftover-pairing fallback in list_app_volumes().
+COMMAND_TIMEOUT_S = 20.0
+
 WINDOWS_BROWSER_PROCESS_NAMES = {"firefox.exe", "chrome.exe", "msedge.exe", "brave.exe", "opera.exe", "vivaldi.exe"}
+
+def _windows_focus_app(exe_name: str) -> bool:
+    """Brings a running app's window to the front (restoring it if minimized); False if it has no visible window, so the caller launches it instead."""
+    import ctypes
+    from ctypes import wintypes
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    want, found = exe_name.lower(), []
+
+    def image_name(pid: int) -> str:
+        handle = kernel32.OpenProcess(0x1000, False, pid)             # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ""
+        try:
+            buf, size = ctypes.create_unicode_buffer(520), wintypes.DWORD(520)
+            return os.path.basename(buf.value if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)) else "").lower()
+        finally:
+            kernel32.CloseHandle(handle)
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _):
+        if user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd) > 0:
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if image_name(pid.value) == want:
+                found.append(hwnd)
+        return True
+
+    user32.EnumWindows(visit, 0)
+    if not found:
+        return False
+    hwnd = found[0]
+    user32.ShowWindow(hwnd, 9 if user32.IsIconic(hwnd) else 5)         # SW_RESTORE / SW_SHOW
+    user32.keybd_event(0x12, 0, 0, 0)                                  # a tap of Alt lets a background process take the foreground
+    user32.keybd_event(0x12, 0, 0x0002, 0)
+    user32.SetForegroundWindow(hwnd)
+    return True
+
+
+def _linux_focus_app(name: str) -> bool:
+    """wmctrl, else xdotool: raises a running app's window by its class; False if neither tool is there or no window matched."""
+    if shutil.which("wmctrl"):
+        return subprocess.run(["wmctrl", "-x", "-a", name], capture_output=True).returncode == 0
+    if shutil.which("xdotool"):
+        return subprocess.run(["xdotool", "search", "--onlyvisible", "--class", name, "windowactivate"], capture_output=True).returncode == 0
+    return False
+
 
 class TerminalManager:
     """Encapsulates system state, OS execution routing, and memory handling."""
@@ -49,7 +107,8 @@ class TerminalManager:
         self.terminal_is_open: bool = False
         self.pid_file: str = os.path.join(os.path.expanduser("~"), ".jarvis_nav_pid")
         self.media_trigger = asyncio.Event()
-        self._shutdown_timer: Optional[threading.Timer] = None          # a shutdown waiting out its delay, see _schedule_shutdown
+        self._shutdown_timer: Optional[threading.Timer] = None          # a shutdown (or restart) waiting out its delay, see _schedule_shutdown
+        self._pending_power = "shutdown"                                  # which of the two the timer will do
         self._shutdown_lock = threading.Lock()
         
         self._load_shortcuts()
@@ -126,12 +185,23 @@ class TerminalManager:
             # default browser instead of a hardcoded executable name
             # (system.json's "browser" entry is firefox-specific and stale
             # the moment a user's real default differs).
+            # A browser that is already open is brought forward; only otherwise is a new window opened.
+            if CURRENT_OS == "windows":
+                for exe in sorted(WINDOWS_BROWSER_PROCESS_NAMES):
+                    if self._focus_app(exe):
+                        return True, "Brought the browser to the front."
             webbrowser.open("about:blank", new=2)
             return True, "Launched default browser."
 
         if target_clean in self.shortcuts.get("apps", {}):
             app_cmd = self.shortcuts["apps"][target_clean].get(CURRENT_OS)
             if app_cmd:
+                process_name = self._app_process_name(self.shortcuts["apps"][target_clean])
+                try:
+                    if process_name and self._focus_app(process_name):
+                        return True, f"Brought {target_clean} to the front."
+                except Exception as e:
+                    logging.warning(f"Could not focus {target_clean}, launching it instead: {e}")
                 subprocess.Popen(app_cmd, shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 return True, f"Launched application: {target_clean}"
             return False, f"No executable defined for app '{target_clean}' on {CURRENT_OS}."
@@ -176,7 +246,38 @@ class TerminalManager:
                 self._save_pid(proc.pid)
             return True, f"Spawned terminal at: {resolved_path}"
 
+        # D. Anything else that is already running with a window (the apps list names only a few): bring it forward by its process name.
+        guess = re.sub(r"[^\w.-]", "", target_clean)
+        if guess:
+            try:
+                if self._focus_app(guess + ".exe" if CURRENT_OS == "windows" and not guess.endswith(".exe") else guess):
+                    return True, f"Brought {target_clean} to the front."
+            except Exception as e:
+                logging.warning(f"Could not focus {target_clean}: {e}")
+
         return False, f"Target '{target}' not found."
+
+    @staticmethod
+    def _app_process_name(app_data: Dict[str, Any]) -> str:
+        """The process an app runs as: its `<os>_kill` entry, else the last .exe in the Windows launch line / the Linux command name."""
+        kill_target = app_data.get(f"{CURRENT_OS}_kill")
+        if kill_target:
+            return kill_target
+        launch_cmd = app_data.get(CURRENT_OS, "")
+        if not launch_cmd:
+            return ""
+        if CURRENT_OS == "windows":
+            exe_matches = re.findall(r'[\w.-]+\.exe', launch_cmd, re.IGNORECASE)
+            return exe_matches[-1] if exe_matches else launch_cmd.split()[0]
+        return launch_cmd.split()[0].split('/')[-1]
+
+    @staticmethod
+    def _focus_app(process_name: str) -> bool:
+        if CURRENT_OS == "windows":
+            return _windows_focus_app(process_name)
+        if CURRENT_OS == "linux":
+            return _linux_focus_app(process_name)
+        return False
 
     def _handle_close(self, target: str) -> Tuple[bool, str]:
         target_clean = target.lower().strip()
@@ -190,15 +291,7 @@ class TerminalManager:
         # B. Close Standard App
         if target_clean in self.shortcuts.get("apps", {}):
             app_data = self.shortcuts["apps"][target_clean]
-            kill_target = app_data.get(f"{CURRENT_OS}_kill")
-            
-            if not kill_target:
-                launch_cmd = app_data.get(CURRENT_OS, "")
-                if CURRENT_OS == "windows":
-                    exe_matches = re.findall(r'[\w.-]+\.exe', launch_cmd, re.IGNORECASE)
-                    kill_target = exe_matches[-1] if exe_matches else launch_cmd.split()[0]
-                elif CURRENT_OS == "linux":
-                    kill_target = launch_cmd.split()[0].split('/')[-1]
+            kill_target = self._app_process_name(app_data)
 
             if not kill_target:
                 return False, f"Could not determine kill target for '{target_clean}'."
@@ -206,8 +299,10 @@ class TerminalManager:
             if CURRENT_OS == "linux":
                 subprocess.Popen(["pkill", "-f", kill_target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             elif CURRENT_OS == "windows":
-                subprocess.run(f"taskkill /F /IM {kill_target} /T", shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                
+                result = subprocess.run(["taskkill", "/F", "/IM", kill_target, "/T"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+                if result.returncode != 0:
+                    return False, f"{target_clean.title()} is not running."
+
             return True, f"Sent termination signal to process: {kill_target}"
             
         return False, f"Target '{target}' not found in apps."
@@ -215,22 +310,33 @@ class TerminalManager:
     # --- a shutdown with a delay, which can be cancelled ---
     POWEROFF_MAX_DELAY_S = 600
 
+    @staticmethod
+    def _power_command(kind: str) -> list:
+        if kind == "restart":
+            return ["reboot"] if CURRENT_OS == "linux" else ["shutdown", "/r", "/t", "0"]
+        return ["shutdown", "now"] if CURRENT_OS == "linux" else ["shutdown", "/s", "/t", "0"]
+
     def _run_shutdown(self) -> None:
         with self._shutdown_lock:
             self._shutdown_timer = None
-        logging.warning("[POWER] The delay is over: shutting the computer down.")
-        subprocess.Popen(["shutdown", "now"] if CURRENT_OS == "linux" else ["shutdown", "/s", "/t", "0"])
+            kind = self._pending_power
+        logging.warning(f"[POWER] The delay is over: {'restarting' if kind == 'restart' else 'shutting down'} the computer.")
+        subprocess.Popen(self._power_command(kind))
 
-    def _schedule_shutdown(self, delay: int) -> Tuple[bool, str]:
-        """Shuts the computer down after `delay` seconds unless cancel_shutdown (or an abort) comes first. The timer lives in this process on purpose: if the
-        service is restarted during the delay the shutdown is dropped, which is the safe way to fail."""
+    def _schedule_shutdown(self, delay: int, kind: str = "shutdown") -> Tuple[bool, str]:
+        """Shuts the computer down (or restarts it) after `delay` seconds unless cancel_shutdown (or an abort) comes first. The timer lives in this process on
+        purpose: if the service is restarted during the delay it is dropped, which is the safe way to fail."""
         delay = max(1, min(self.POWEROFF_MAX_DELAY_S, int(delay)))
         with self._shutdown_lock:
             if self._shutdown_timer is not None:
                 self._shutdown_timer.cancel()
+            self._pending_power = kind
             self._shutdown_timer = threading.Timer(delay, self._run_shutdown)
             self._shutdown_timer.daemon = True
             self._shutdown_timer.start()
+        if kind == "restart":
+            logging.warning(f"[POWER] The computer will restart in {delay} seconds (cancel_shutdown or an abort stops it).")
+            return True, f"Restarting in {delay} seconds."
         logging.warning(f"[POWER] The computer will shut down in {delay} seconds (cancel_shutdown or an abort stops it).")
         return True, f"Shutting down in {delay} seconds."
 
@@ -241,11 +347,12 @@ class TerminalManager:
     def cancel_shutdown(self) -> Tuple[bool, str]:
         with self._shutdown_lock:
             timer, self._shutdown_timer = self._shutdown_timer, None
+            kind = self._pending_power
         if timer is None:
             return False, "No shutdown is pending."
         timer.cancel()
-        logging.warning("[POWER] The pending shutdown was cancelled.")
-        return True, "Shutdown cancelled."
+        logging.warning(f"[POWER] The pending {kind} was cancelled.")
+        return True, "Restart cancelled." if kind == "restart" else "Shutdown cancelled."
 
     def _handle_power(self, action: str, delay: Optional[int] = None) -> Tuple[bool, str]:
         if action == "shutdown":
@@ -254,7 +361,9 @@ class TerminalManager:
             subprocess.Popen(["shutdown", "now"] if CURRENT_OS == "linux" else ["shutdown", "/s", "/t", "0"])
             return True, "Initiating system shutdown."
         elif action == "restart":
-            subprocess.Popen(["reboot"] if CURRENT_OS == "linux" else ["shutdown", "/r", "/t", "0"])
+            if delay:
+                return self._schedule_shutdown(delay, "restart")
+            subprocess.Popen(self._power_command("restart"))
             return True, "Initiating system reboot."
         elif action == "eco_mode_on":
             if CURRENT_OS == "linux":
@@ -272,7 +381,8 @@ class TerminalManager:
                     ctypes.windll.user32.keybd_event(0xB3, 0, 0x0001, 0)
                     ctypes.windll.user32.keybd_event(0xB3, 0, 0x0001 | 0x0002, 0)
                     HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, MONITOR_OFF = 0xFFFF, 0x0112, 0xF170, 2
-                    ctypes.windll.user32.SendMessageW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, MONITOR_OFF)
+                    # Post, never SendMessage: a broadcast waits for every top-level window to answer, and one hung window blocked this whole service.
+                    ctypes.windll.user32.PostMessageW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, MONITOR_OFF)
                     return True, "Eco mode activated. Monitor powered down."
                 except Exception as e:
                     return False, f"Failed to power down monitor: {e}"
@@ -285,7 +395,9 @@ class TerminalManager:
                 try:
                     import ctypes
                     # A tiny mouse nudge wakes the display more reliably than SC_MONITORPOWER.
-                    MOUSEEVENTF_MOVE = 0x0001
+                    MOUSEEVENTF_MOVE, ES_DISPLAY_REQUIRED = 0x0001, 0x00000002
+                    ctypes.windll.user32.PostMessageW(0xFFFF, 0x0112, 0xF170, -1)             # SC_MONITORPOWER: on
+                    ctypes.windll.kernel32.SetThreadExecutionState(ES_DISPLAY_REQUIRED)       # resets the display idle timer once
                     ctypes.windll.user32.mouse_event(MOUSEEVENTF_MOVE, 0, 1, 0, 0)
                     ctypes.windll.user32.mouse_event(MOUSEEVENTF_MOVE, 0, -1, 0, 0)
                     return True, "Monitor powered up."
@@ -352,6 +464,53 @@ class TerminalManager:
         except Exception as e:
             return False, f"Browser execution failed: {str(e)}"
 
+    VOLUME_STEP = 10                  # percent per "turn the volume up"
+
+    def _system_volume_relative(self, action: str) -> Tuple[bool, str]:
+        """Master volume: a step up or down, or mute / unmute (a spoken "turn the volume up" has no number)."""
+        step = self.VOLUME_STEP
+        if CURRENT_OS == "windows":
+            try:
+                from pycaw.pycaw import AudioUtilities
+                endpoint = AudioUtilities.GetSpeakers().EndpointVolume
+                if action in ("mute", "unmute"):
+                    endpoint.SetMute(1 if action == "mute" else 0, None)
+                    return True, "Muted." if action == "mute" else "Unmuted."
+                current = round(endpoint.GetMasterVolumeLevelScalar() * 100)
+                new = max(0, min(100, current + (step if action == "volume_up" else -step)))
+                endpoint.SetMasterVolumeLevelScalar(new / 100.0, None)
+                if new > 0 and endpoint.GetMute():
+                    endpoint.SetMute(0, None)                       # turning it up while muted should be heard
+                return True, f"Volume {new}%."
+            except ImportError:
+                return False, "Windows volume control requires the 'pycaw' library (pip install pycaw comtypes)."
+            except Exception as e:
+                return False, f"Failed to change Windows volume: {e}"
+        if CURRENT_OS == "linux":
+            up = action == "volume_up"
+            if shutil.which("wpctl"):
+                sink = "@DEFAULT_AUDIO_SINK@"
+                if action in ("mute", "unmute"):
+                    cmd = ["wpctl", "set-mute", sink, "1" if action == "mute" else "0"]
+                else:
+                    cmd = ["wpctl", "set-volume", "-l", "1.0", sink, f"{step}%{'+' if up else '-'}"]
+            elif shutil.which("pactl"):
+                sink = "@DEFAULT_SINK@"
+                if action in ("mute", "unmute"):
+                    cmd = ["pactl", "set-sink-mute", sink, "1" if action == "mute" else "0"]
+                else:
+                    cmd = ["pactl", "set-sink-volume", sink, f"{'+' if up else '-'}{step}%"]
+            elif shutil.which("amixer"):
+                if action in ("mute", "unmute"):
+                    cmd = ["amixer", "sset", "Master", "mute" if action == "mute" else "unmute"]
+                else:
+                    cmd = ["amixer", "sset", "Master", f"{step}%{'+' if up else '-'}"]
+            else:
+                return False, "No audio subsystem found (wpctl, pactl, or amixer)."
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True, {"volume_up": "Volume up.", "volume_down": "Volume down.", "mute": "Muted.", "unmute": "Unmuted."}[action]
+        return False, f"Volume control not supported on {CURRENT_OS}."
+
     def execute_command(self, action: str, target: Optional[str] = None, level: Optional[int] = None, device_id: Optional[str] = None,
                         delay: Optional[int] = None) -> Tuple[bool, str]:
         """Main routing switchboard for the actuator."""
@@ -368,6 +527,8 @@ class TerminalManager:
                 return self._handle_power(action, delay)
             elif action in ["media_play", "media_pause", "media_next", "media_prev"]:
                 return self._handle_media(action)
+            elif action in ("volume_up", "volume_down", "mute", "unmute"):
+                return self._system_volume_relative(action)
             elif action == "volume" and level is not None:
                 clean_level = max(0, min(100, level))
                 if CURRENT_OS == "linux":
@@ -1362,8 +1523,8 @@ async def mqtt_service_listener(manager: TerminalManager) -> None:
                 async for message in mqtt_client.messages:
                     if str(message.topic) == "jarvis/sys/abort":
                         if manager.shutdown_pending():
-                            manager.cancel_shutdown()
-                            await mqtt_client.publish("jarvis/feedback", json.dumps({"device": "terminal", "status": "success", "message": "Shutdown cancelled.", "silent": True}))
+                            _, cancel_msg = manager.cancel_shutdown()
+                            await mqtt_client.publish("jarvis/feedback", json.dumps({"device": "terminal", "status": "success", "message": cancel_msg, "silent": True}))
                         continue
                     try:
                         payload = json.loads(message.payload.decode('utf-8'))
@@ -1385,14 +1546,19 @@ async def mqtt_service_listener(manager: TerminalManager) -> None:
                             await mqtt_client.publish("jarvis/sys/app_output_devices", json.dumps({"devices": devices}))
                             continue
 
-                        success, msg = await asyncio.to_thread(
-                            manager.execute_command,
-                            action,
-                            payload.get("target"),
-                            payload.get("level"),
-                            payload.get("device_id"),
-                            payload.get("delay")
-                        )
+                        try:
+                            # A command that hangs in the OS must not freeze every later one (it once did: one blocked monitor-off stopped the whole service).
+                            success, msg = await asyncio.wait_for(asyncio.to_thread(
+                                manager.execute_command,
+                                action,
+                                payload.get("target"),
+                                payload.get("level", payload.get("volume")),
+                                payload.get("device_id"),
+                                payload.get("delay")
+                            ), timeout=COMMAND_TIMEOUT_S)
+                        except asyncio.TimeoutError:
+                            logging.error(f"Command '{action}' did not finish in {COMMAND_TIMEOUT_S:.0f}s; moving on.")
+                            success, msg = False, "That took too long and was abandoned."
 
                         action = payload.get("action")
                         if action in ["media_play", "media_pause", "media_next", "media_prev"]:

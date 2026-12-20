@@ -211,6 +211,8 @@ class JarvisUtilities:
                                 await self.handle_todo_delete(payload.get("id"))
                             elif action == "complete":
                                 await self.handle_todo_complete(payload.get("id"), payload.get("completed", True))
+                            elif action in ("complete_named", "delete_named"):
+                                await self.handle_todo_named(action, payload.get("task"))
                             elif action == "list":
                                 await self.handle_todo_list()
                         elif topic == "jarvis/sys/todo/request":
@@ -237,6 +239,8 @@ class JarvisUtilities:
                             action = payload.get("action")
                             if action == "delete":
                                 await self.handle_calendar_delete(payload.get("id"))
+                            elif action == "delete_named":
+                                await self.handle_calendar_delete_named(payload.get("event"))
                             
             except Exception as e:
                 logging.error(f"MQTT Error in Utilities: {e}")
@@ -341,6 +345,18 @@ class JarvisUtilities:
     # -------------------------------------------------------------------------
     # REMINDER LOGIC
     # -------------------------------------------------------------------------
+    @staticmethod
+    def _reminder_list_message(reminders, is_delete_mode=False):
+        """The spoken answer to 'list my reminders' (the web UI does not show the ui_options list, so this is the only output)."""
+        if not reminders:
+            return "You have no reminders scheduled."
+        if is_delete_mode:
+            return f"You have {len(reminders)} reminder{'s' if len(reminders) != 1 else ''}. Which one would you like to delete? Say its number, starting at zero."
+        first = reminders[:3]
+        items = "; ".join(f"{r.get('text') or 'a reminder'} at {datetime.fromisoformat(r['time']).strftime('%A %H:%M')}" for r in first)
+        more = f", and {len(reminders) - 3} more" if len(reminders) > 3 else ""
+        return f"You have {len(reminders)} reminder{'s' if len(reminders) != 1 else ''}: {items}{more}."
+
     async def handle_reminder_list(self, is_delete_mode=False):
         reminders = []
         for file in os.listdir(REMINDERS_DIR):
@@ -357,9 +373,10 @@ class JarvisUtilities:
         await self.mqtt_client.publish("jarvis/feedback", json.dumps({
             "device": "reminders",
             "status": "success",
-            "action": "list",
+            "action": "request_delete_selection" if is_delete_mode and reminders else "list",
             "is_delete_mode": is_delete_mode,
-            "reminders": reminders
+            "reminders": reminders,
+            "message": self._reminder_list_message(reminders, is_delete_mode)
         }))
 
         options = []
@@ -547,6 +564,43 @@ class JarvisUtilities:
                 logging.error(f"Failed to complete todo {todo_id}: {e}")
         await self.handle_todo_list()
 
+    @staticmethod
+    def _best_name_match(name, candidates, key):
+        """The candidate whose text is closest to a spoken name (fuzzy, so "buy milk" finds "buy some milk"), or None when nothing is close enough."""
+        from rapidfuzz import fuzz
+        name = (name or "").strip().lower()
+        if not name:
+            return None
+        scored = [(fuzz.token_set_ratio(name, str(key(c)).lower()), c) for c in candidates]
+        scored = [s for s in scored if s[0] >= 75]
+        return max(scored, key=lambda s: s[0])[1] if scored else None
+
+    async def _say_feedback(self, message, status="success"):
+        await self.mqtt_client.publish("jarvis/feedback", json.dumps({"device": "utilities", "status": status, "message": message}))
+
+    async def handle_todo_named(self, action, name):
+        """"Mark <task> as done" / "delete task <task>" by voice: finds the open task by what was said, then does what a click on it would."""
+        todos = []
+        for file in os.listdir(TODOS_DIR):
+            if file.endswith('.json'):
+                try:
+                    with open(os.path.join(TODOS_DIR, file), 'r', encoding='utf-8') as f:
+                        todo = json.load(f)
+                    if not todo.get("completed"):
+                        todos.append(todo)
+                except Exception: pass
+        todos += self._todo_md_open()
+        match = self._best_name_match(name, todos, lambda t: t.get("task", ""))
+        if not match:
+            return await self._say_feedback(f"I couldn't find a task called {name}, sir." if name else "Which task, sir?", "error")
+        if action == "delete_named":
+            if todo_md.is_md_id(match["id"]):
+                return await self._say_feedback("That one lives in the CL-Core to-do file, sir; I only tick those.", "error")
+            await self.handle_todo_delete(match["id"])
+            return await self._say_feedback(f"Deleted {match['task']}.")
+        await self.handle_todo_complete(match["id"], True)
+        await self._say_feedback(f"Marked {match['task']} as done.")
+
     async def handle_todo_request(self, payload):
         """jarvis/sys/todo/request: publish the list; unless a dashboard window is only refreshing itself (source "ui"), also ask the
         dashboard to show it, so "show my todo list" by voice or the text bar opens the window (also from the overlay)."""
@@ -625,7 +679,7 @@ class JarvisUtilities:
         note_data = {
             "id": note_id,
             "title": payload.get("title", ""),
-            "text": payload.get("text", ""),
+            "text": payload.get("text") or payload.get("task") or "",          # `task`: the voice form, "take a note <words>"
             "time_created": datetime.now().isoformat(),
         }
 
@@ -746,6 +800,23 @@ class JarvisUtilities:
             except Exception as e:
                 logging.error(f"Failed to delete event {event_id}: {e}")
         await self.handle_calendar_list()
+
+    async def handle_calendar_delete_named(self, name):
+        """"Delete the dentist appointment from my calendar": the upcoming local event whose title is closest to what was said."""
+        events = []
+        for file in os.listdir(EVENTS_DIR):
+            if file.endswith('.json'):
+                try:
+                    with open(os.path.join(EVENTS_DIR, file), 'r', encoding='utf-8') as f:
+                        event = json.load(f)
+                    if calendar_events.event_source(event) == calendar_events.SOURCE_LOCAL:
+                        events.append(event)
+                except Exception: pass
+        match = self._best_name_match(name, events, lambda e: e.get("summary", ""))
+        if not match:
+            return await self._say_feedback(f"I couldn't find an event called {name}, sir." if name else "Which event, sir?", "error")
+        await self.handle_calendar_delete(match["id"])
+        await self._say_feedback(f"Removed {match.get('summary', 'the event')} from your calendar.")
 
     async def handle_calendar_list(self):
         events = []

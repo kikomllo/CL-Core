@@ -216,6 +216,57 @@ PHRASE_BANK: Dict[str, List[str]] = {
     "system_show_logs": [
         "Pulling up the logs sir.", "Right away.", "Bringing those up now.",
     ],
+    "spotify_transfer_here": [
+        "Moving the music over sir.", "Bringing playback here.", "Done — it's playing on this device.",
+    ],
+    "ui_show_window": [
+        "Opening it now sir.", "Bringing it up.", "Right away.", "There it is.",
+    ],
+    "ui_hide_window": [
+        "Closing it sir.", "Put away.", "Done.",
+    ],
+    "system_volume_set": [
+        "System volume adjusted sir.", "Set.", "There we go.",
+    ],
+    "system_volume_up": [
+        "Turning it up sir.", "Louder.", "A little more volume.",
+    ],
+    "system_volume_down": [
+        "Turning it down sir.", "Quieter.", "A little less volume.",
+    ],
+    "system_mute": [
+        "Muted sir.", "Silence.", "Sound off.",
+    ],
+    "system_unmute": [
+        "Sound restored sir.", "Unmuted.", "Back on.",
+    ],
+    "system_eco_on": [
+        "Powering down the display sir.", "Screen off.", "Going dark.",
+    ],
+    "system_eco_off": [
+        "Waking the display sir.", "Screen on.", "Welcome back.",
+    ],
+    "system_web_search": [
+        "Searching now sir.", "Looking that up.", "Opening the search.",
+    ],
+    "spotify_shuffle_on": [
+        "Shuffling sir.", "Mixing it up.", "Shuffle on.",
+    ],
+    "spotify_shuffle_off": [
+        "Shuffle off sir.", "Back in order.", "Straight through, then.",
+    ],
+    "spotify_repeat_track": [
+        "Repeating this track sir.", "On repeat.", "Looping it.",
+    ],
+    "spotify_repeat_playlist": [
+        "Repeating the playlist sir.", "The whole lot on repeat.", "Looping the playlist.",
+    ],
+    "spotify_repeat_off": [
+        "Repeat off sir.", "No more looping.", "Back to normal.",
+    ],
+    "note_add": [
+        "Noted sir.", "Written down.", "Consider it noted.",
+    ],
 }
 
 # ─── SLOT-AWARE PHRASE VARIANTS ──────────────────────────────────────────────
@@ -262,6 +313,21 @@ SLOTTED_PHRASES: Dict[str, List[str]] = {
     "spotify_volume": [
         "Volume set to {volume} percent.", "Volume at {volume} percent now.",
     ],
+    "system_volume_set": [
+        "System volume set to {volume} percent.", "The computer is at {volume} percent now.",
+    ],
+    "ui_show_window": [
+        "Opening the {window}.", "Bringing up the {window}, sir.",
+    ],
+    "ui_hide_window": [
+        "Closing the {window}.", "The {window} is away, sir.",
+    ],
+    "system_web_search": [
+        "Searching the web for {target}.", "Looking up {target} now.",
+    ],
+    "note_add": [
+        "Noted: {task}.", "Written down — {task}.",
+    ],
 }
 
 NOISE_PHRASES = [
@@ -287,10 +353,22 @@ def render_action_summary(action_id: str, args: Dict[str, Any]) -> str:
     return " ".join(parts)
 
 
+# A plug switched with the light intents: "Lights off" would be the wrong thing to say. The words do not tell a plug from a light (a device is whatever the
+# user named it), so the runtime adds `kind=plug` to the action it shows this model (clDaemon args_for_reply, from the device's `kind` in light_status).
+PLUG_NAMES = ["heater", "fan", "kettle", "space heater", "desk fan", "coffee machine"]
+PLUG_PHRASES: Dict[str, List[str]] = {
+    "light_on": ["{light_target} on, sir.", "Switching the {light_target} on.", "The {light_target} is on now."],
+    "light_off": ["{light_target} off, sir.", "Switching the {light_target} off.", "The {light_target} is off now."],
+    "light_toggle": ["Toggled the {light_target}, sir.", "Switching the {light_target}."],
+}
+
+
 def select_phrase(intent_name: str, filled_args: Dict[str, Any]) -> str:
     """Picks a phrase for this intent, mixing in slot-referencing variants only
     when every placeholder they need is actually available for this sample,
     and substituting the real values in."""
+    if filled_args.get("kind") == "plug" and intent_name in PLUG_PHRASES:
+        return random.choice(PLUG_PHRASES[intent_name]).format(**filled_args).capitalize()
     candidates = list(PHRASE_BANK.get(intent_name, []))
     for phrase in SLOTTED_PHRASES.get(intent_name, []):
         placeholders = set(re.findall(r"\{(\w+)\}", phrase))
@@ -333,6 +411,22 @@ def gen_action_reply_samples(intents: Dict[str, Any], per_intent: int = 8) -> Li
     return records
 
 
+def gen_plug_reply_samples(intents: Dict[str, Any], per_intent: int = 10) -> List[Dict]:
+    """The light intents aimed at a named plug, shown with `kind=plug` as the runtime shows them."""
+    records = []
+    for intent_name in PLUG_PHRASES:
+        config = intents.get(intent_name)
+        templates = [t for t in (config or {}).get("templates", []) if "{light_target}" in t]
+        for _ in range(per_intent if templates else 0):
+            filled_text, filled_args = fill_template(random.choice(templates), config)
+            name = random.choice(PLUG_NAMES)
+            user_text = variate_phrasing(filled_text.replace(filled_args["light_target"], name))
+            filled_args = {**filled_args, "light_target": name, "kind": "plug"}
+            reply = select_phrase(intent_name, filled_args)
+            records.append(format_record(f"[ACTION] {render_action_summary(config['action_id'], filled_args)}", user_text, reply.strip()))
+    return records
+
+
 def gen_noise_oos_reply_samples(count: int) -> List[Dict]:
     records = []
     for _ in range(count // 2):
@@ -350,7 +444,7 @@ def main():
     intents = load_intents()
     os.makedirs(os.path.dirname(OUTPUT_FILE), exist_ok=True)
 
-    action_samples = gen_action_reply_samples(intents, per_intent=8)
+    action_samples = gen_action_reply_samples(intents, per_intent=8) + gen_plug_reply_samples(intents)
     noise_samples = gen_noise_oos_reply_samples(150)
 
     all_records = action_samples + noise_samples

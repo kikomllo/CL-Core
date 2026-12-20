@@ -831,7 +831,7 @@ class TestEcoModeWindows:
 
         assert success is True
         fake_windll.user32.keybd_event.assert_called()
-        fake_windll.user32.SendMessageW.assert_called_once_with(0xFFFF, 0x0112, 0xF170, 2)
+        fake_windll.user32.PostMessageW.assert_called_once_with(0xFFFF, 0x0112, 0xF170, 2)
 
     def test_eco_off_nudges_mouse_to_wake_display(self, manager, mocker, fake_windll):
         mocker.patch("clTerminal.CURRENT_OS", "windows")

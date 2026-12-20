@@ -891,7 +891,7 @@ class TTSManager:
         
         response_key = action
 
-        if target_topic == "home/room/desk_light/set":
+        if target_topic in ("home/room/all/set", "home/room/desk_light/set"):         # light.set's real topic; the old per-light one is kept for old configs
             if "color" in command: response_key = "color"
             elif "lum" in command: response_key = "lum"
             elif "temp" in command: response_key = "temp"

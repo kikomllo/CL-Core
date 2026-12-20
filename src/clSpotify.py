@@ -1222,6 +1222,31 @@ class SpotifyManager:
         self._last_state_change_time = time.time()
         return True, "Music moved to this device."
 
+    def list_devices(self) -> Dict[str, Any]:
+        """The Spotify Connect devices for the media window's device menu."""
+        try:
+            devices = self.sp.devices().get("devices", [])
+        except Exception as e:                                           # noqa: BLE001 -- the menu shows the error instead of a list
+            return {"devices": [], "error": str(e)}
+        return {"devices": [{"id": d.get("id"), "name": d.get("name") or "Unknown device", "type": d.get("type") or "",
+                             "is_active": bool(d.get("is_active")), "volume": d.get("volume_percent")} for d in devices if d.get("id")]}
+
+    def _transfer_to_device(self, device_id: Optional[str]) -> Tuple[bool, str]:
+        """Moves playback to one of the listed Connect devices, keeping the play/pause state. Only an id Spotify just listed is accepted."""
+        target = next((d for d in self.sp.devices().get("devices", []) if device_id and d.get("id") == device_id), None)
+        if target is None:
+            return False, "That device is no longer available."
+        name = target.get("name") or "that device"
+        if target.get("is_active"):
+            return True, f"Music is already playing on {name}."
+        playback = self._get_current_playback(force_refresh=True)
+        was_playing = bool(playback and playback.get("is_playing"))
+        self.sp.transfer_playback(device_id=target["id"], force_play=was_playing)
+        self._cached_playback_time = 0.0
+        self._local_playing_state = was_playing
+        self._last_state_change_time = time.time()
+        return True, f"Music moved to {name}."
+
     # --- PLAY / QUEUE FROM THE SPOTIFY BROWSER WINDOW ---
     def play_uri(self, uri: Optional[str] = None, context_uri: Optional[str] = None, offset_uri: Optional[str] = None) -> Tuple[bool, str]:
         """A song (`uri`), or a playlist/album (`context_uri`) optionally starting at one of its songs (`offset_uri`, so the rest of it follows). Only valid Spotify
@@ -1327,13 +1352,17 @@ class SpotifyManager:
                         enabled: Optional[bool] = None, mode: Optional[str] = None,
                         position_ms: Optional[int] = None, uri: Optional[str] = None,
                         queue_index: Optional[int] = None, context_uri: Optional[str] = None,
-                        offset_uri: Optional[str] = None) -> Tuple[bool, Any]:
+                        offset_uri: Optional[str] = None, device_id: Optional[str] = None) -> Tuple[bool, Any]:
         """Clean router that delegates actions to the appropriate class helper methods."""
         self.last_command_local = False
         try:
             if action in ["duck", "unduck"]:
                 return self._handle_ducking(action)
 
+            if action in ("shuffle_on", "shuffle_off"):             # the voice forms: no argument for the model to get wrong
+                return self._set_shuffle(action == "shuffle_on")
+            if action in ("repeat_track", "repeat_context", "repeat_off"):
+                return self._set_repeat(action.split("_", 1)[1])
             if action == "shuffle" and enabled is not None:
                 return self._set_shuffle(enabled)
             if action == "repeat" and mode is not None:
@@ -1347,6 +1376,8 @@ class SpotifyManager:
                 return self._go_to_previous_track()
             if action == "transfer_here":           # "switch music to this device"
                 return self._transfer_to_this_device()
+            if action == "transfer_to":             # the device button in the media window
+                return self._transfer_to_device(device_id)
 
             if action in ["queue", "queue_refresh"]:
                 if action == "queue_refresh" or not self.queue.loaded:
@@ -1498,6 +1529,8 @@ class SpotifyManager:
 
 # --- THE SPOTIFY BROWSER WINDOW'S READS ---
 BROWSE_ACTIONS = ("library", "search", "playlist_tracks")
+VOICE_STATE_ACTIONS = ("volume", "shuffle", "repeat", "shuffle_on", "shuffle_off", "repeat_track", "repeat_context", "repeat_off")
+
 
 
 async def handle_browse(manager: SpotifyManager, mqtt_client, payload: Dict[str, Any]) -> None:
@@ -1565,6 +1598,10 @@ async def mqtt_service_listener(manager: SpotifyManager) -> None:
                                 task.add_done_callback(manager._background_tasks.discard)
                                 continue
                             
+                            if payload.get("action") == "devices":
+                                await mqtt_client.publish("jarvis/sys/spotify_devices", json.dumps(await asyncio.to_thread(manager.list_devices)))
+                                continue
+
                             # --- Handle Direct Status Polls from UI ---
                             if payload.get("action") == "status":
                                 manager.last_ui_poll_time = time.time()
@@ -1607,7 +1644,8 @@ async def mqtt_service_listener(manager: SpotifyManager) -> None:
                                 uri=payload.get("uri"),
                                 queue_index=payload.get("queue_index"),
                                 context_uri=payload.get("context_uri"),
-                                offset_uri=payload.get("offset_uri")
+                                offset_uri=payload.get("offset_uri"),
+                                device_id=payload.get("device_id")
                             )
                             
                             await mqtt_client.publish("jarvis/feedback", json.dumps({
@@ -1639,7 +1677,10 @@ async def mqtt_service_listener(manager: SpotifyManager) -> None:
                                 
                                 # 2. Always refresh status on explicit playback commands to keep UI synced
                                 # (Skipped after a local button press: clTerminal.py's media listeners already push it, no API needed.)
-                                if action_cmd in ["play", "pause", "toggle", "next", "prev", "previous", "rewind", "transfer_here", "status", "play_queue_item", "play_uri"] and not manager.last_command_local:
+                                # (A volume / shuffle / repeat change refreshes too, but only when it did not come from the UI itself, which already shows it: voice, keys, the API.)
+                                refresh_needed = (action_cmd in ["play", "pause", "toggle", "next", "prev", "previous", "rewind", "transfer_here", "transfer_to", "status", "play_queue_item", "play_uri"]
+                                                  or (action_cmd in VOICE_STATE_ACTIONS and not payload.get("silent")))
+                                if refresh_needed and not manager.last_command_local:
                                     async def background_refresh():
                                         await asyncio.sleep(1.0)
                                         try:

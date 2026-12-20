@@ -19,6 +19,14 @@
         "target": {"type": "string", "required": true}
       }
     },
+    "discovery": {
+      "topic": "system/discovery",
+      "schema": {
+        "action": {"type": "string", "required": true},
+        "index": {"type": "integer"},
+        "target_str": {"type": "string"}
+      }
+    },
     "restart_all": {
       "topic": "jarvis/sys/manager",
       "payload": {"action": "restart_all_modules"}
@@ -48,6 +56,16 @@
     "overlay": {
       "topic": "jarvis/sys/ui_control",
       "payload": {"action": "set_overlay"}
+    },
+    "show": {
+      "topic": "jarvis/sys/ui_control",
+      "payload": {"action": "show_window"},
+      "schema": {"window": {"type": "string", "required": true}}
+    },
+    "hide": {
+      "topic": "jarvis/sys/ui_control",
+      "payload": {"action": "hide_window"},
+      "schema": {"window": {"type": "string", "required": true}}
     },
     "options": {
       "topic": "jarvis/sys/ui_options",
@@ -109,6 +127,16 @@
         "silent": {"type": "boolean", "default": false}
       }
     },
+    "finish": {
+      "topic": "jarvis/sys/todo/control",
+      "payload": {"action": "complete_named"},
+      "schema": {"task": {"type": "string", "required": true}}
+    },
+    "remove": {
+      "topic": "jarvis/sys/todo/control",
+      "payload": {"action": "delete_named"},
+      "schema": {"task": {"type": "string", "required": true}}
+    },
     "complete": {
       "topic": "jarvis/sys/todo/control",
       "payload": {"action": "complete"},
@@ -132,9 +160,11 @@
     },
     "create": {
       "topic": "jarvis/sys/note/create",
+      "payload": {"action": "create"},
       "schema": {
         "title": {"type": "string", "default": ""},
-        "text": {"type": "string", "default": ""}
+        "text": {"type": "string", "default": ""},
+        "task": {"type": "string"}
       }
     },
     "update": {
@@ -193,7 +223,8 @@
         "playlist_id": {"type": "string"},
         "context_uri": {"type": "string"},
         "offset_uri": {"type": "string"},
-        "force": {"type": "boolean"}
+        "force": {"type": "boolean"},
+        "device_id": {"type": "string"}
       }
     }
   },
@@ -220,6 +251,53 @@
       "topic": "pc/system/control",
       "payload": {"action": "cancel_shutdown"},
       "schema": {
+        "silent": {"type": "boolean", "default": false}
+      }
+    },
+    "restart": {
+      "topic": "pc/system/control",
+      "payload": {"action": "restart"},
+      "schema": {
+        "delay": {"type": "integer"},
+        "silent": {"type": "boolean", "default": false}
+      }
+    },
+    "volume": {
+      "topic": "pc/system/control",
+      "schema": {
+        "action": {"type": "string", "required": true},
+        "volume": {"type": "integer"},
+        "silent": {"type": "boolean", "default": false}
+      }
+    },
+    "power": {
+      "topic": "pc/system/control",
+      "schema": {
+        "action": {"type": "string", "required": true},
+        "silent": {"type": "boolean", "default": false}
+      }
+    },
+    "open": {
+      "topic": "pc/system/control",
+      "payload": {"action": "open"},
+      "schema": {
+        "target": {"type": "string", "required": true},
+        "silent": {"type": "boolean", "default": false}
+      }
+    },
+    "close": {
+      "topic": "pc/system/control",
+      "payload": {"action": "close"},
+      "schema": {
+        "target": {"type": "string", "required": true},
+        "silent": {"type": "boolean", "default": false}
+      }
+    },
+    "search": {
+      "topic": "pc/system/control",
+      "payload": {"action": "search"},
+      "schema": {
+        "target": {"type": "string", "required": true},
         "silent": {"type": "boolean", "default": false}
       }
     }
@@ -273,6 +351,11 @@
         "id": {"type": "string"}
       }
     },
+    "remove": {
+      "topic": "jarvis/sys/calendar/control",
+      "payload": {"action": "delete_named"},
+      "schema": {"event": {"type": "string", "required": true}}
+    },
     "delete": {
       "topic": "jarvis/sys/calendar/control",
       "payload": {"action": "delete"},
@@ -284,10 +367,19 @@
       "topic": "jarvis/sys/reminder/create",
       "schema": {
         "text": {"type": "string"},
+        "task": {"type": "string"},
         "time": {"type": "string"},
         "am_pm": {"type": "string"},
         "audio_path": {"type": "string"}
       }
+    },
+    "list": {
+      "topic": "jarvis/sys/reminder/control",
+      "payload": {"action": "list"}
+    },
+    "pick_delete": {
+      "topic": "jarvis/sys/reminder/control",
+      "payload": {"action": "intent_delete_reminder"}
     },
     "delete": {
       "topic": "jarvis/sys/reminder/control",

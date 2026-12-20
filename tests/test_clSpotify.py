@@ -2079,3 +2079,47 @@ class TestTransferPlaybackHere:
 
         launch.assert_called_once()
         transfer.assert_called_once_with(device_id="pc", force_play=True)
+
+
+class TestPlaybackDeviceMenu:
+    """The media window's device button: list the Connect devices, move playback to one of them."""
+
+    def test_the_list_is_what_the_menu_needs(self, spotify_manager, mocker):
+        mocker.patch.object(spotify_manager.sp, "devices", return_value={"devices": [
+            {"id": "a", "name": "Desk", "type": "Computer", "is_active": True, "volume_percent": 40}, {"id": None, "name": "ghost"}]})
+        assert spotify_manager.list_devices() == {"devices": [{"id": "a", "name": "Desk", "type": "Computer", "is_active": True, "volume": 40}]}
+
+    def test_a_failed_list_carries_the_error_not_a_crash(self, spotify_manager, mocker):
+        mocker.patch.object(spotify_manager.sp, "devices", side_effect=RuntimeError("down"))
+        assert spotify_manager.list_devices() == {"devices": [], "error": "down"}
+
+    def test_it_moves_playback_to_the_picked_device_keeping_play_state(self, spotify_manager, mocker):
+        mocker.patch.object(spotify_manager.sp, "devices", return_value={"devices": [{"id": "tv", "name": "Living room", "is_active": False}]})
+        mocker.patch.object(spotify_manager, "_get_current_playback", return_value={"is_playing": True})
+        transfer = mocker.patch.object(spotify_manager.sp, "transfer_playback")
+        assert spotify_manager.execute_command("transfer_to", device_id="tv") == (True, "Music moved to Living room.")
+        transfer.assert_called_once_with(device_id="tv", force_play=True)
+
+    def test_an_id_spotify_did_not_just_list_is_refused(self, spotify_manager, mocker):
+        mocker.patch.object(spotify_manager.sp, "devices", return_value={"devices": [{"id": "tv", "name": "TV", "is_active": False}]})
+        transfer = mocker.patch.object(spotify_manager.sp, "transfer_playback")
+        assert spotify_manager.execute_command("transfer_to", device_id="evil") == (False, "That device is no longer available.")
+        assert spotify_manager.execute_command("transfer_to") == (False, "That device is no longer available.")
+        transfer.assert_not_called()
+
+    def test_the_active_device_is_left_alone(self, spotify_manager, mocker):
+        mocker.patch.object(spotify_manager.sp, "devices", return_value={"devices": [{"id": "tv", "name": "TV", "is_active": True}]})
+        transfer = mocker.patch.object(spotify_manager.sp, "transfer_playback")
+        assert spotify_manager.execute_command("transfer_to", device_id="tv") == (True, "Music is already playing on TV.")
+        transfer.assert_not_called()
+
+    def test_the_router_lets_the_device_id_through(self):
+        from utils.clActionRouter import ActionRouter
+        _, payload = ActionRouter().prepare("spotify.control", action="transfer_to", device_id="tv", silent=True)
+        assert payload["device_id"] == "tv"
+
+    def test_a_voice_volume_change_refreshes_the_ui_but_the_slider_does_not(self):
+        import clSpotify
+        src = open(clSpotify.__file__, encoding="utf-8").read()
+        assert "volume" in clSpotify.VOICE_STATE_ACTIONS
+        assert 'action_cmd in VOICE_STATE_ACTIONS and not payload.get("silent")' in src

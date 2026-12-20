@@ -12,9 +12,10 @@ Per-machine facts (which machine is which, hardware tier) are not here: they liv
 ## Matrix
 | Feature | Windows | Linux | Where |
 |---|---|---|---|
-| Volume (set/read) | `pycaw` / Core Audio | `wpctl` / `pactl` / `amixer` | `clTerminal.py` |
+| Volume (set / step ±10 / mute) | `pycaw` / Core Audio | `wpctl` / `pactl` / `amixer` | `clTerminal.py` (`execute_command` `volume`, `_system_volume_relative`) |
 | Media transport keys | synthetic `VK_MEDIA_*` (only a play/pause toggle, no separate play/pause) | `playerctl` | `clTerminal.py` |
-| Eco / display off | `ctypes` `SC_MONITORPOWER`, wake with a synthetic mouse nudge | `xset dpms` | `clTerminal.py` |
+| Eco / display off | `ctypes` `PostMessageW` `SC_MONITORPOWER` (never `SendMessageW`: the broadcast waits for every window and once froze the service), wake = power-on post + `SetThreadExecutionState` + mouse nudge | `xset dpms` | `clTerminal.py` |
+| "Open <app>" when it is already running | `_windows_focus_app`: restores and raises its visible window (by process image name), else launches | `wmctrl -x -a`, else `xdotool` (not verified on Linux yet), else launches | `clTerminal.py` |
 | Desktop notification (reminders) | hidden PowerShell `NotifyIcon` balloon | `notify-send` | `clReminderTrigger.py` |
 | Now-playing status → `jarvis/sys/os_media_status` | SMTC (`winsdk`) | `playerctl` (MPRIS) | `clTerminal.poll_media_status` |
 | Spotify-only local status → `spotify_local_status` | SMTC session whose app id contains "spotify" (all sessions scanned, not "current") | MPRIS player `spotify` | `clTerminal.poll_spotify_local_status` |
@@ -26,7 +27,7 @@ Per-machine facts (which machine is which, hardware tier) are not here: they liv
 | WiFi SSID | `netsh wlan show interfaces` | `iwgetid` / `nmcli` | `utils/clNetworkUtils.get_current_wifi_ssid` |
 | ARP/neighbour cache (MAC sweep) | `arp -a` | `ip neigh`, `/proc/net/arp`, `arp -a` (first that runs wins) | `utils/clNetworkUtils.py` |
 | Push-to-talk keys | `pynput` (`PTT_KEY_MAP` / `is_ptt_key`) | `evdev` (any `KEY_*` by name) | `clKeybinds.py` |
-| Power off | `shutdown /s /t 0` | `shutdown now` | `clTerminal.py` (flow: `daemon.md`) |
+| Power off / restart | `shutdown /s /t 0` / `shutdown /r /t 0` | `shutdown now` / `reboot` | `clTerminal.py` (`_power_command`; flow: `daemon.md`) |
 | Console window | boot detaches, hidden console | unchanged | `boot.py` |
 | Find / kill processes by command line | `wmic`, else PowerShell `Get-CimInstance` | `pkill -f` (boot) / `pgrep -f` (health), scoped to the script name | `boot.py`, `clHealth.py` |
 

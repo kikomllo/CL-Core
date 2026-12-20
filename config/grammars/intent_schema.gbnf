@@ -18,14 +18,16 @@ action-id ::=
     "\"alarm.create\"" |
     "\"calendar.create\"" |
     "\"calendar.read\"" |
+    "\"calendar.remove\"" |
     "\"light.set\"" |
     "\"mic.state\"" |
     "\"monitor.pair\"" |
     "\"monitor.status\"" |
     "\"monitor.unpair\"" |
+    "\"note.create\"" |
     "\"reminder.create\"" |
-    "\"reminder.delete\"" |
     "\"reminder.list\"" |
+    "\"reminder.pick_delete\"" |
     "\"spotify.control\"" |
     "\"state.change\"" |
     "\"state.daemon\"" |
@@ -33,10 +35,17 @@ action-id ::=
     "\"system.restart_all\"" |
     "\"system.restart_module\"" |
     "\"system.show_logs\"" |
+    "\"terminal.power\"" |
+    "\"terminal.search\"" |
+    "\"terminal.volume\"" |
     "\"todo.create\"" |
+    "\"todo.finish\"" |
     "\"todo.list\"" |
+    "\"todo.remove\"" |
     "\"ui.fullscreen\"" |
+    "\"ui.hide\"" |
     "\"ui.overlay\"" |
+    "\"ui.show\"" |
     "\"updates.check\"" |
     "\"updates.force_all\""
 
@@ -55,6 +64,7 @@ action-field ::=
     "\"event\"" ws ":" ws string |
     "\"target\"" ws ":" ws string |
     "\"target_str\"" ws ":" ws string |
+    "\"window\"" ws ":" ws string |
     "\"lum\"" ws ":" ws number |
     "\"volume\"" ws ":" ws number
 
@@ -69,6 +79,8 @@ action-value ::=
     "\"delete\"" |
     "\"delete_all\"" |
     "\"discover\"" |
+    "\"eco_mode_off\"" |
+    "\"eco_mode_on\"" |
     "\"followup_off\"" |
     "\"followup_on\"" |
     "\"intent_remove_light\"" |
@@ -76,6 +88,7 @@ action-value ::=
     "\"intent_set_default_light\"" |
     "\"list\"" |
     "\"list_saved\"" |
+    "\"mute\"" |
     "\"next\"" |
     "\"normal\"" |
     "\"off\"" |
@@ -83,7 +96,12 @@ action-value ::=
     "\"pause\"" |
     "\"play\"" |
     "\"previous\"" |
+    "\"repeat_context\"" |
+    "\"repeat_off\"" |
+    "\"repeat_track\"" |
     "\"rewind\"" |
+    "\"shuffle_off\"" |
+    "\"shuffle_on\"" |
     "\"silent_mode_off\"" |
     "\"silent_mode_on\"" |
     "\"status_full\"" |
@@ -93,7 +111,11 @@ action-value ::=
     "\"stop\"" |
     "\"toggle\"" |
     "\"toggle_silent_mode\"" |
-    "\"volume\""
+    "\"transfer_here\"" |
+    "\"unmute\"" |
+    "\"volume\"" |
+    "\"volume_down\"" |
+    "\"volume_up\""
 
 # String: proper GBNF character class (not regex), used for open-vocabulary fields
 string ::= "\"" string-char* "\""

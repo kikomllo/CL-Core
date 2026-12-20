@@ -12,7 +12,7 @@ NEGATIVE_WORDS = {"no", "nope", "nah", "not", "never", "dont", "don't", "cancel"
 # Words that may surround the answer without changing it ("yes, shut it down now, please").
 FILLER = {
     "please", "jarvis", "hey", "sir", "now", "thanks", "thank", "you", "shut", "down", "it", "the", "computer", "pc", "that", "just", "do", "go", "ahead", "for",
-    "power", "off", "turn", "really", "absolutely", "definitely", "certainly", "i", "am", "sure", "want", "to",
+    "power", "off", "restart", "reboot", "turn", "really", "absolutely", "definitely", "certainly", "i", "am", "sure", "want", "to",
 }
 
 
@@ -42,3 +42,15 @@ _SHUTDOWN = re.compile(
 
 def is_shutdown_request(text: str) -> bool:
     return bool(_SHUTDOWN.match(re.sub(r"\s+", " ", re.sub(r"[^\w\s']", " ", (text or "").lower())).strip()))
+
+
+# "Restart the computer" (a reboot, not the module restart "restart <module>" that the intents know): the same exact-phrase rule and the same spoken yes.
+_RESTART = re.compile(
+    r"^(?:(?:hey |ok |okay )?jarvis[ ,]+)?(?:please |can you |could you )?"
+    r"(?:(?:restart|reboot) " + _THE + _PC + r"|(?:restart|reboot) " + _THE + r"(?:whole )?" + _PC + r" now)"
+    r"(?: please| now)?$"
+)
+
+
+def is_restart_request(text: str) -> bool:
+    return bool(_RESTART.match(re.sub(r"\s+", " ", re.sub(r"[^\w\s']", " ", (text or "").lower())).strip()))

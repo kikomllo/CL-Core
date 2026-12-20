@@ -22,13 +22,18 @@ GRAMMAR_FILE = "config/grammars/intent_schema.gbnf"
 
 # ─── DOMAIN KNOWLEDGE ────────────────────────────────────────────────────────
 
-LIGHT_TARGETS = ["desk", "living room", "kitchen", "bedroom", "office", "all", "ceiling", "hallway"]
+# a device is whatever the user named it ("the heater" is a plug called heater; `kind` is not in the words, so the action model never needs it)
+LIGHT_TARGETS = ["desk", "living room", "kitchen", "bedroom", "office", "all", "ceiling", "hallway", "heater", "fan"]
 COLORS = ["red", "blue", "green", "warm white", "cool white", "purple", "orange", "yellow"]
 LUM_VALUES = [10, 20, 25, 30, 40, 50, 60, 75, 80, 100]
 PLAYLISTS = ["synthwave", "jazz", "rock", "classical", "lofi", "chill", "ambient", "pop", "hip hop"]
 TRACKS = ["Resonance", "Blinding Lights", "Starboy", "Bohemian Rhapsody", "Stairway to Heaven"]
 ARTISTS = ["Home", "The Weeknd", "Queen", "Led Zeppelin", "Daft Punk"]
 MODULES = ["spotify", "whisper", "mic", "tts", "lights", "ui"]
+# "open / close the {window}": a dashboard window or an app (the daemon decides, utils/clWindowNames.py)
+WINDOWS = ["calendar", "settings", "music", "lights", "reminders", "to-do list", "notes", "updates", "claude", "logs", "spotify browser", "playlists",
+           "discord", "terminal", "browser"]
+SEARCH_QUERIES = ["best pizza near me", "weather tomorrow", "python tutorial", "how to boil an egg", "cat videos", "train times to porto"]
 TIMES = [
     "7 am", "8 am", "6:30 am", "9 pm", "10 pm",
     "5 minutes", "10 minutes", "30 minutes", "45 minutes", "1 hour", "2 hours", "3 hours",
@@ -80,6 +85,13 @@ OUT_OF_SCOPE = [
     "what's 2 plus 2", "how do I cook pasta", "who won the game last night",
 ]
 
+# Never an action for the model: powering the computer off or restarting it is an exact phrase plus a spoken yes handled before the model is asked (clConfirm.py,
+# tests/test_voicePoweroff.py), so the grammar has no action for it and anything like it must come back empty rather than as the nearest restart / light intent.
+NEVER_BY_MODEL = [
+    "shut down the computer", "turn off the computer", "power off the pc", "restart the computer", "reboot the pc", "reboot my computer",
+    "shut down the computer and turn off the lights", "restart the computer please", "update my drivers", "update windows", "install windows updates",
+]
+
 # Real garbled Whisper mis-transcriptions from live testing, plus the
 # building blocks to synthesize more like them -- distinct from NOISE_SAMPLES
 # (clean short filler) and OUT_OF_SCOPE (grammatically valid but off-topic).
@@ -107,6 +119,11 @@ BOOSTED_INTENTS = {
     "light_dim": 2,
     "spotify_play_playlist": 4,
     "alarm_create": 2,
+    # the 2026-12-19 voice-coverage intents: few templates each, so they get a second ticket in the draw
+    "ui_show_window": 2, "ui_hide_window": 2, "system_volume_set": 2, "system_volume_up": 2, "system_volume_down": 2, "system_mute": 2,
+    "system_unmute": 2, "system_eco_on": 2, "system_eco_off": 2, "system_web_search": 2, "spotify_transfer_here": 2, "spotify_shuffle_on": 2,
+    "spotify_shuffle_off": 2, "spotify_repeat_track": 2, "spotify_repeat_playlist": 2, "spotify_repeat_off": 2, "todo_complete": 2, "todo_delete": 2,
+    "note_add": 2, "calendar_delete": 2,
 }
 
 
@@ -208,8 +225,13 @@ def fill_template(template: str, intent_config: Dict[str, Any]) -> tuple:
         filled = filled.replace("{event}", e)
         action_args["event"] = e
 
+    if "{window}" in filled:
+        w = random.choice(WINDOWS)
+        filled = filled.replace("{window}", w)
+        action_args["window"] = w
+
     if "{target}" in filled:
-        m = random.choice(MODULES)
+        m = random.choice(SEARCH_QUERIES if intent_config.get("action_id") == "terminal.search" else MODULES)
         filled = filled.replace("{target}", m)
         action_args["target"] = m
 
@@ -462,7 +484,7 @@ def gen_noise_rejection_samples(count: int) -> List[Dict]:
         })
 
     for _ in range(count // 2):
-        oos = random.choice(OUT_OF_SCOPE)
+        oos = random.choice(OUT_OF_SCOPE + NEVER_BY_MODEL * 2)
         user_text = variate_phrasing(oos)
         records.append({
             "state": random_state(),
@@ -502,7 +524,7 @@ def gen_garbled_stt_samples(count: int) -> List[Dict]:
 
 OPEN_STRING_FIELDS = [
     "light_target", "color", "playlist_name", "track_name", "artist_name",
-    "search_query", "task", "time", "time_str", "event", "target", "target_str",
+    "search_query", "task", "time", "time_str", "event", "target", "target_str", "window",
 ]
 
 
@@ -597,7 +619,7 @@ def main():
     write_grammar(intents)
 
     # Target distribution: ~2500 total
-    singles = gen_single_intent_samples(intents, 1200)        # 48% — boosted for imbalance fix
+    singles = gen_single_intent_samples(intents, 1600)        # boosted for imbalance fix; 1200 before the voice-coverage intents (20 new ones)
     compounds = gen_compound_samples(intents, 500)             # 20%
     corrections = gen_correction_samples(intents, 350)         # 14%
     contextual = gen_contextual_inference_samples(200)          # 8%

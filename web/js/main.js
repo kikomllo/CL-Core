@@ -6,7 +6,7 @@ import { brain } from "./state.js";
 import { h, icon, toggleWindow, isOpen, openWindow, closeWindow, openIds, canFloat } from "./ui.js";
 import { parseIds, windowsToRestore } from "./session-model.js";
 import { getGlobal, startZoomInput } from "./zoom.js";
-import { windowForAction, showPlan } from "./ui-control-model.js";
+import { windowForAction, showPlan, controlTarget } from "./ui-control-model.js";
 import { mediaWindow } from "./media.js";
 import { lightsWindow } from "./lights.js";
 import { todoWindow } from "./todo.js";
@@ -146,7 +146,10 @@ function openWhenDrawn(def) {
   pendingShows.add(def); window.addEventListener("jarvis-mode-settled", openPending);       // the overlay draws no windows: it opens with the dashboard
 }
 bridge.on("jarvis/sys/ui_control", (p) => {
-  const w = byId(windowForAction(p && p.action));
+  const ctl = controlTarget(p);                                       // "open / close the <window>": the spoken key says which
+  if (ctl && ctl.calendar) return calendar.toggle(ctl.verb === "show");
+  if (ctl && ctl.verb === "hide") { if (canFloat && floating.has(ctl.id)) SHELL.closeFloating(ctl.id); else closeWindow(ctl.id); return; }
+  const w = byId(ctl ? ctl.id : windowForAction(p && p.action));
   if (!w) return;
   if (canFloat && floating.has(w.def.id)) return SHELL.float(w.def.id);        // already floating: bring it forward
   if (showPlan(currentMode(), canFloat) === "float") {

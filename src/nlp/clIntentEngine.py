@@ -216,6 +216,15 @@ class IntentEngine:
             return 2
         return 1 if all(v in payload for v in var_names) else 0
 
+    @staticmethod
+    def _literal_fit(intent_info: Dict[str, Any], chunk_tokens: List[str]) -> Tuple[int, int]:
+        """(words of the template, slots excluded, that the chunk lacks, words it has): among candidates with the same score the template whose own words
+        are all in the command is the right one ("turn the {light_target} off" is not for "turn the light white"; "set volume to {volume} percent" is
+        more specific than "set {light_target} to {lum} percent" for "set volume to 40 percent")."""
+        literal = re.sub(r'\{\w+\}', ' ', intent_info["original_template"]).split()
+        hit = sum(1 for w in literal if w in chunk_tokens or any(len(w) > 3 and fuzz.ratio(w, t) >= 85 for t in chunk_tokens))
+        return len(literal) - hit, hit
+
     def parse(self, text: str, raw_text: str = None) -> List[Tuple[Dict[str, Any], str]]:
         """Parses a normalized text string into actionable intents."""
         text = text.replace(",", "")
@@ -284,7 +293,18 @@ class IntentEngine:
             valid_matches = [m for m in scored_matches if m[3] >= 80]
 
             if valid_matches:
-                valid_matches.sort(key=lambda x: (x[3], self._match_tier(x[1], x[2]), len(x[1]["original_template"])), reverse=True)
+                fit = {id(m): self._literal_fit(m[1], chunk_tokens) for m in valid_matches}
+                valid_matches.sort(key=lambda m: (m[3], self._match_tier(m[1], m[2]), -fit[id(m)][0]), reverse=True)
+                top = valid_matches[0]
+                tied = [m for m in valid_matches if (m[3], self._match_tier(m[1], m[2]), fit[id(m)][0]) == (top[3], self._match_tier(top[1], top[2]), fit[id(top)][0])]
+                if len({m[1]["action_id"] for m in tied}) > 1:
+                    # two different actions tie: the one whose own words the command contains most is the specific one ("set volume to 40 percent" is the
+                    # music's, not a light named "volume"); with one action the longest template wins, as it always did
+                    tied.sort(key=lambda m: (fit[id(m)][1], len(m[1]["original_template"])), reverse=True)
+                else:
+                    tied.sort(key=lambda m: len(m[1]["original_template"]), reverse=True)
+                valid_matches.remove(tied[0])
+                valid_matches.insert(0, tied[0])
                 best_match = valid_matches[0]
                 executed_intents.append((best_match[2], best_match[1]["action_id"]))
             else:

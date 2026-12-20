@@ -86,7 +86,11 @@
       "set lights to {color}",
       "set the {light_target} to {color}",
       "change the {light_target} to {color}",
-      "set {light_target} to {color}"
+      "set {light_target} to {color}",
+      "turn the light {color}",
+      "make the light {color}",
+      "turn it {color}",
+      "make it {color}"
     ],
     "action_id": "light.set",
     "action_args": {
@@ -107,7 +111,12 @@
       "lights {lum} percent",
       "set {light_target} to {lum} percent",
       "dim the {light_target} to {lum} percent",
-      "make the {light_target} {lum} percent"
+      "make the {light_target} {lum} percent",
+      "set the brightness of the {light_target} to {lum} percent",
+      "set {light_target} brightness to {lum} percent",
+      "lower the brightness of the {light_target} to {lum} percent",
+      "lower the brightness to {lum} percent",
+      "raise the brightness to {lum} percent"
     ],
     "action_id": "light.set",
     "action_args": {
@@ -291,7 +300,9 @@
     "priority_words": [
       "switch",
       "move",
-      "transfer"
+      "transfer",
+      "this device",
+      "this computer"
     ],
     "templates": [
       "switch music to this device",
@@ -316,7 +327,11 @@
       "set volume to {volume} percent",
       "change volume to {volume} percent",
       "set music volume to {volume} percent",
-      "music volume {volume} percent"
+      "music volume {volume} percent",
+      "set the volume to {volume} percent",
+      "set the music volume to {volume} percent",
+      "change the volume to {volume} percent",
+      "volume {volume} percent"
     ],
     "action_id": "spotify.control",
     "action_args": {
@@ -533,36 +548,6 @@
       "do all updates"
     ],
     "action_id": "updates.force_all"
-  },
-  "system_update_apps": {
-    "priority_words": [
-      "update",
-      "apps",
-      "software",
-      "programs"
-    ],
-    "templates": [
-      "update my apps",
-      "update my software",
-      "update my programs",
-      "install app updates"
-    ],
-    "action_id": "unknown"
-  },
-  "system_update_drivers": {
-    "priority_words": [
-      "update",
-      "drivers",
-      "hardware",
-      "windows"
-    ],
-    "templates": [
-      "update my drivers",
-      "update windows",
-      "install driver updates",
-      "check my drivers"
-    ],
-    "action_id": "unknown"
   },
   "system_mode_debug": {
     "priority_words": [
@@ -849,7 +834,7 @@
       "cancel reminder",
       "remove reminder"
     ],
-    "action_id": "reminder.delete"
+    "action_id": "reminder.pick_delete"
   },
   "ui_fullscreen": {
     "priority_words": [
@@ -1109,5 +1094,338 @@
       "paired",
       "beacon"
     ]
+  },
+  "ui_show_window": {
+    "priority_words": [
+      "open",
+      "show",
+      "launch",
+      "bring"
+    ],
+    "templates": [
+      "open the {window}",
+      "show the {window}",
+      "show me the {window}",
+      "open {window}",
+      "bring up the {window}",
+      "open the {window} window",
+      "launch {window}"
+    ],
+    "action_id": "ui.show"
+  },
+  "ui_hide_window": {
+    "priority_words": [
+      "close",
+      "hide",
+      "dismiss",
+      "quit"
+    ],
+    "templates": [
+      "close the {window}",
+      "hide the {window}",
+      "close {window}",
+      "close the {window} window",
+      "dismiss the {window}",
+      "quit {window}"
+    ],
+    "action_id": "ui.hide"
+  },
+  "system_volume_set": {
+    "priority_words": [
+      "system",
+      "computer",
+      "master"
+    ],
+    "templates": [
+      "set the system volume to {volume} percent",
+      "set the computer volume to {volume} percent",
+      "set the master volume to {volume} percent",
+      "system volume {volume} percent",
+      "set the volume of the computer to {volume} percent"
+    ],
+    "action_id": "terminal.volume",
+    "action_args": {
+      "action": "volume"
+    }
+  },
+  "system_volume_up": {
+    "priority_words": [
+      "louder",
+      "volume"
+    ],
+    "templates": [
+      "turn the volume up",
+      "volume up",
+      "turn up the volume",
+      "raise the volume",
+      "increase the volume",
+      "louder",
+      "make it louder",
+      "turn the system volume up"
+    ],
+    "action_id": "terminal.volume",
+    "action_args": {
+      "action": "volume_up"
+    }
+  },
+  "system_volume_down": {
+    "priority_words": [
+      "quieter",
+      "volume"
+    ],
+    "templates": [
+      "turn the volume down",
+      "volume down",
+      "turn down the volume",
+      "lower the volume",
+      "decrease the volume",
+      "quieter",
+      "make it quieter",
+      "turn the system volume down"
+    ],
+    "action_id": "terminal.volume",
+    "action_args": {
+      "action": "volume_down"
+    }
+  },
+  "system_mute": {
+    "priority_words": [
+      "mute"
+    ],
+    "templates": [
+      "mute the volume",
+      "mute the sound",
+      "mute the audio",
+      "mute the computer",
+      "mute the system"
+    ],
+    "action_id": "terminal.volume",
+    "action_args": {
+      "action": "mute"
+    }
+  },
+  "system_unmute": {
+    "priority_words": [
+      "unmute"
+    ],
+    "templates": [
+      "unmute the volume",
+      "unmute the sound",
+      "unmute the audio",
+      "unmute the computer",
+      "unmute the system"
+    ],
+    "action_id": "terminal.volume",
+    "action_args": {
+      "action": "unmute"
+    }
+  },
+  "system_eco_on": {
+    "priority_words": [
+      "screen",
+      "monitor",
+      "eco",
+      "display"
+    ],
+    "templates": [
+      "turn off the screen",
+      "turn off the monitor",
+      "turn the screen off",
+      "turn the monitor off",
+      "screen off",
+      "monitor off",
+      "eco mode",
+      "enable eco mode",
+      "sleep the display"
+    ],
+    "action_id": "terminal.power",
+    "action_args": {
+      "action": "eco_mode_on"
+    }
+  },
+  "system_eco_off": {
+    "priority_words": [
+      "screen",
+      "monitor",
+      "eco",
+      "wake"
+    ],
+    "templates": [
+      "turn on the screen",
+      "turn on the monitor",
+      "turn the screen on",
+      "turn the monitor on",
+      "screen on",
+      "monitor on",
+      "wake the screen",
+      "wake up the monitor",
+      "disable eco mode"
+    ],
+    "action_id": "terminal.power",
+    "action_args": {
+      "action": "eco_mode_off"
+    }
+  },
+  "system_web_search": {
+    "priority_words": [
+      "google",
+      "web",
+      "online"
+    ],
+    "templates": [
+      "search google for {target}",
+      "google {target}",
+      "search the web for {target}",
+      "look up {target} on google",
+      "search online for {target}"
+    ],
+    "action_id": "terminal.search"
+  },
+  "spotify_shuffle_on": {
+    "priority_words": [
+      "shuffle"
+    ],
+    "templates": [
+      "turn shuffle on",
+      "shuffle the music",
+      "shuffle my music",
+      "enable shuffle",
+      "shuffle on",
+      "shuffle the playlist"
+    ],
+    "action_id": "spotify.control",
+    "action_args": {
+      "action": "shuffle_on"
+    }
+  },
+  "spotify_shuffle_off": {
+    "priority_words": [
+      "shuffle",
+      "unshuffle",
+      "shuffling"
+    ],
+    "templates": [
+      "turn shuffle off",
+      "disable shuffle",
+      "shuffle off",
+      "stop shuffling",
+      "unshuffle the music"
+    ],
+    "action_id": "spotify.control",
+    "action_args": {
+      "action": "shuffle_off"
+    }
+  },
+  "spotify_repeat_track": {
+    "priority_words": [
+      "repeat",
+      "loop"
+    ],
+    "templates": [
+      "repeat this song",
+      "repeat this track",
+      "loop this song",
+      "put this song on repeat",
+      "repeat the song"
+    ],
+    "action_id": "spotify.control",
+    "action_args": {
+      "action": "repeat_track"
+    }
+  },
+  "spotify_repeat_playlist": {
+    "priority_words": [
+      "repeat",
+      "loop"
+    ],
+    "templates": [
+      "repeat the playlist",
+      "repeat this playlist",
+      "loop the playlist",
+      "repeat all"
+    ],
+    "action_id": "spotify.control",
+    "action_args": {
+      "action": "repeat_context"
+    }
+  },
+  "spotify_repeat_off": {
+    "priority_words": [
+      "repeat",
+      "looping"
+    ],
+    "templates": [
+      "stop repeating",
+      "turn repeat off",
+      "disable repeat",
+      "repeat off",
+      "stop looping"
+    ],
+    "action_id": "spotify.control",
+    "action_args": {
+      "action": "repeat_off"
+    }
+  },
+  "todo_complete": {
+    "priority_words": [
+      "done",
+      "complete",
+      "tick",
+      "check",
+      "finish"
+    ],
+    "templates": [
+      "mark {task} as done",
+      "mark {task} done",
+      "complete the task {task}",
+      "complete task {task}",
+      "tick off {task}",
+      "check off {task}",
+      "finish task {task}"
+    ],
+    "action_id": "todo.finish"
+  },
+  "todo_delete": {
+    "priority_words": [
+      "delete",
+      "remove"
+    ],
+    "templates": [
+      "delete task {task}",
+      "remove task {task}",
+      "remove {task} from my todo list",
+      "delete {task} from my todo list",
+      "delete {task} from my list"
+    ],
+    "action_id": "todo.remove"
+  },
+  "note_add": {
+    "priority_words": [
+      "note",
+      "write"
+    ],
+    "templates": [
+      "take a note {task}",
+      "take a note that {task}",
+      "make a note {task}",
+      "note down {task}",
+      "write down {task}",
+      "note that {task}"
+    ],
+    "action_id": "note.create"
+  },
+  "calendar_delete": {
+    "priority_words": [
+      "calendar",
+      "event"
+    ],
+    "templates": [
+      "delete {event} from my calendar",
+      "remove {event} from my calendar",
+      "cancel {event} on my calendar",
+      "delete the event {event}",
+      "remove the event {event}"
+    ],
+    "action_id": "calendar.remove"
   }
 }

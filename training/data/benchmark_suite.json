@@ -276,5 +276,173 @@
         "action": "rewind"
       }
     ]
+  },
+  {
+    "category": "System Volume Down",
+    "prompt": "turn the system volume down",
+    "state": "Spotify: Paused/Idle | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "terminal.volume", "action": "volume_down"}]
+  },
+  {
+    "category": "System Volume Up",
+    "prompt": "make it louder",
+    "state": "Spotify: Paused/Idle | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "terminal.volume", "action": "volume_up"}]
+  },
+  {
+    "category": "System Volume Set",
+    "prompt": "set the computer volume to 40 percent",
+    "state": "Spotify: Paused/Idle | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "terminal.volume", "action": "volume", "volume": 40}]
+  },
+  {
+    "category": "Music Volume (not system)",
+    "prompt": "set the music volume to 40 percent",
+    "state": "Spotify: Playing ('Resonance') | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "spotify.control", "action": "volume", "volume": 40}]
+  },
+  {
+    "category": "System Mute",
+    "prompt": "mute the sound",
+    "state": "Spotify: Paused/Idle | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "terminal.volume", "action": "mute"}]
+  },
+  {
+    "category": "System Unmute",
+    "prompt": "unmute the computer",
+    "state": "Spotify: Paused/Idle | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "terminal.volume", "action": "unmute"}]
+  },
+  {
+    "category": "Screen Off",
+    "prompt": "turn off the monitor",
+    "state": "Spotify: Paused/Idle | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "terminal.power", "action": "eco_mode_on"}]
+  },
+  {
+    "category": "Screen On",
+    "prompt": "wake the screen",
+    "state": "Spotify: Paused/Idle | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "terminal.power", "action": "eco_mode_off"}]
+  },
+  {
+    "category": "Web Search",
+    "prompt": "search google for train times to porto",
+    "state": "Spotify: Paused/Idle | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "terminal.search", "target": "train times to porto"}]
+  },
+  {
+    "category": "Open Window",
+    "prompt": "open the calendar",
+    "state": "Spotify: Paused/Idle | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "ui.show", "window": "calendar"}]
+  },
+  {
+    "category": "Open Window (Phrasing)",
+    "prompt": "bring up the spotify browser",
+    "state": "Spotify: Paused/Idle | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "ui.show", "window": "spotify browser"}]
+  },
+  {
+    "category": "Close Window",
+    "prompt": "close the notes",
+    "state": "Spotify: Paused/Idle | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "ui.hide", "window": "notes"}]
+  },
+  {
+    "category": "Open App",
+    "prompt": "open discord",
+    "state": "Spotify: Paused/Idle | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "ui.show", "window": "discord"}]
+  },
+  {
+    "category": "Spotify Shuffle On",
+    "prompt": "shuffle my music",
+    "state": "Spotify: Playing ('Resonance') | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "spotify.control", "action": "shuffle_on"}]
+  },
+  {
+    "category": "Spotify Shuffle Off",
+    "prompt": "stop shuffling",
+    "state": "Spotify: Playing ('Resonance') | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "spotify.control", "action": "shuffle_off"}]
+  },
+  {
+    "category": "Spotify Repeat Track",
+    "prompt": "put this song on repeat",
+    "state": "Spotify: Playing ('Resonance') | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "spotify.control", "action": "repeat_track"}]
+  },
+  {
+    "category": "Spotify Repeat Playlist",
+    "prompt": "repeat the playlist",
+    "state": "Spotify: Playing ('Resonance') | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "spotify.control", "action": "repeat_context"}]
+  },
+  {
+    "category": "Spotify Repeat Off",
+    "prompt": "turn repeat off",
+    "state": "Spotify: Playing ('Resonance') | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "spotify.control", "action": "repeat_off"}]
+  },
+  {
+    "category": "Spotify Transfer Here",
+    "prompt": "switch the music to this device",
+    "state": "Spotify: Paused/Idle | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "spotify.control", "action": "transfer_here"}]
+  },
+  {
+    "category": "Todo Complete",
+    "prompt": "mark buy groceries as done",
+    "state": "Spotify: Paused/Idle | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "todo.finish", "task": "buy groceries"}]
+  },
+  {
+    "category": "Todo Delete",
+    "prompt": "delete task call mom",
+    "state": "Spotify: Paused/Idle | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "todo.remove", "task": "call mom"}]
+  },
+  {
+    "category": "Note Create",
+    "prompt": "take a note buy a new charger",
+    "state": "Spotify: Paused/Idle | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "note.create", "task": "buy a new charger"}]
+  },
+  {
+    "category": "Calendar Delete",
+    "prompt": "delete the dentist appointment from my calendar",
+    "state": "Spotify: Paused/Idle | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "calendar.remove", "event": "dentist appointment"}]
+  },
+  {
+    "category": "Light Color (Object First)",
+    "prompt": "turn the lights white",
+    "state": "Spotify: Paused/Idle | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "light.set", "action": "on", "color": "white"}]
+  },
+  {
+    "category": "Light Dim With Target",
+    "prompt": "set the brightness of the bedroom to 50 percent",
+    "state": "Spotify: Paused/Idle | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "light.set", "action": "on", "light_target": "bedroom", "lum": 50}]
+  },
+  {
+    "category": "Heater Off",
+    "prompt": "turn off the heater",
+    "state": "Spotify: Paused/Idle | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": [{"action_id": "light.set", "action": "off", "light_target": "heater"}]
+  },
+  {
+    "category": "Never Shut Down By Model",
+    "prompt": "shut down the computer",
+    "state": "Spotify: Paused/Idle | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": []
+  },
+  {
+    "category": "Never Restart By Model",
+    "prompt": "restart the computer",
+    "state": "Spotify: Paused/Idle | ActiveContext: None | LastTargetLight: all",
+    "expected_actions": []
   }
 ]

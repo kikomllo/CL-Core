@@ -7,6 +7,7 @@ import { h, icon, loadUiState, saveUiState, toggleWindowAnywhere, shownAnywhere 
 import { savedChoice } from "./session-model.js";
 import { lyrics } from "./lyrics.js";
 import { spotifyWindow } from "./spotify-browser.js";
+import { deviceMenu } from "./devices-model.js";
 
 const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const REPEAT_CYCLE = { off: "context", context: "track", track: "off" };
@@ -23,10 +24,11 @@ export const mediaWindow = {
     const st = { status: "Paused", pos: 0, dur: 0, shuffle: false, repeat: "off", pending: {}, lastVol: 100, drawer: null, queueBusy: false };
 
     const mkToggle = (name) => h("button", { class: "dot-toggle" }, icon(name, { size: 16 }), h("i"));
-    const shuffleBtn = mkToggle("shuffle.svg"), repeatBtn = mkToggle("repeat.svg");
+    const shuffleBtn = mkToggle("shuffle.svg"), repeatBtn = mkToggle("repeat.svg"), deviceBtn = mkToggle("devices.svg");
     shuffleBtn.setAttribute("aria-label", "Shuffle"); repeatBtn.setAttribute("aria-label", "Repeat");
+    deviceBtn.setAttribute("aria-label", "Playback device"); deviceBtn.title = "Playback device";
     const title = h("div", { class: "m-title" }, "Nothing playing"), artist = h("div", { class: "m-artist" }, "");
-    const top = h("div", { class: "m-top" }, h("span", { class: "m-badge" }, "Spotify Player"), shuffleBtn, repeatBtn);
+    const top = h("div", { class: "m-top" }, h("span", { class: "m-badge" }, "Spotify Player"), shuffleBtn, repeatBtn, deviceBtn);
 
     const prev = h("button", { class: "round sm", "aria-label": "Previous track" }, icon("skip_back.svg", { size: 15 }));
     const play = h("button", { class: "round lg", "aria-label": "Play or pause" }, icon("play.svg", { size: 18 }));
@@ -123,6 +125,30 @@ export const mediaWindow = {
     };
     seek.addEventListener("pointerup", () => endScrub(true));
     seek.addEventListener("pointercancel", () => endScrub(false));
+
+    // ----- the playback device menu (Spotify Connect): asks for the list when opened, picking one moves the music there -----
+    let devMenu = null;
+    const closeDevMenu = () => { if (devMenu) { devMenu.remove(); devMenu = null; deviceBtn.classList.remove("on"); removeEventListener("pointerdown", awayFromDevMenu); } };
+    const awayFromDevMenu = (ev) => { if (devMenu && !devMenu.contains(ev.target) && !deviceBtn.contains(ev.target)) closeDevMenu(); };
+    const paintDevMenu = (answer) => {
+      if (!devMenu) return;
+      const { rows, note } = deviceMenu(answer);
+      devMenu.replaceChildren(...rows.map((r) => {
+        const b = h("button", { class: r.active ? "dev-on" : "" }, h("span", { class: "dev-name" }, r.name), r.kind ? h("span", { class: "dim" }, r.kind) : null);
+        b.onclick = () => { closeDevMenu(); if (!r.active) ctl({ action: "transfer_to", device_id: r.id }); };
+        return b;
+      }), ...(note ? [h("div", { class: "dim dev-note" }, note)] : []));
+    };
+    deviceBtn.onclick = () => {
+      if (devMenu) { closeDevMenu(); return; }
+      devMenu = h("div", { class: "menu dev-menu" }, h("div", { class: "dim dev-note" }, "Looking for devices…"));
+      const r = deviceBtn.getBoundingClientRect();
+      Object.assign(devMenu.style, { left: Math.max(4, Math.min(r.left, innerWidth - 280)) + "px", top: r.bottom + "px" });
+      document.body.append(devMenu); deviceBtn.classList.add("on");
+      setTimeout(() => addEventListener("pointerdown", awayFromDevMenu), 0);
+      ctl({ action: "devices" });
+    };
+    const offDevices = bridge.on("jarvis/sys/spotify_devices", paintDevMenu);
 
     // ----- lyrics switch (the overlay itself lives in lyrics.js) -----
     const showLy = () => lyBtn.classList.toggle("on", lyrics.enabled);
@@ -245,6 +271,6 @@ export const mediaWindow = {
 
     ctl({ action: "status" });
     setTimeout(() => fitHeight(body), 60);          // open at the height the content needs, not the default box
-    return { onClose() { alive = false; window.removeEventListener("windows-changed", showPl); clearInterval(tick); clearTimeout(queueTimer); [offStatus, offQueue, offDev, offApps].forEach(f => f()); } };
+    return { onClose() { alive = false; window.removeEventListener("windows-changed", showPl); clearInterval(tick); clearTimeout(queueTimer); closeDevMenu(); [offStatus, offQueue, offDev, offApps, offDevices].forEach(f => f()); } };
   },
 };

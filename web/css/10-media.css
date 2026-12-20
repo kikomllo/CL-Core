@@ -7,6 +7,11 @@
 .dot-toggle:hover { color: var(--accent-hover); } .dot-toggle.on { color: var(--accent); }
 .dot-toggle i { position: absolute; bottom: 0; left: 50%; margin-left: calc(-2 * var(--u)); width: calc(4 * var(--u)); height: calc(4 * var(--u)); border-radius: 50%; background: var(--accent); opacity: 0; }
 .dot-toggle.on i { opacity: 1; } .dot-toggle.pending { opacity: .55; } .dot-toggle.pending i { background: none; border: 1px solid var(--accent); }
+.dev-menu { min-width: calc(180 * var(--u)); max-width: calc(280 * var(--u)); }
+.dev-menu button { display: flex; justify-content: space-between; align-items: baseline; gap: calc(12 * var(--u)); }
+.dev-menu .dev-on { color: var(--accent); font-weight: 800; }
+.dev-menu .dev-on .dev-name::before { content: "\25CF  "; font-size: .7em; }
+.dev-note { padding: calc(6 * var(--u)) calc(10 * var(--u)); }
 .m-title { margin-top: calc(8 * var(--u)); font-size: calc(18 * var(--u)); font-weight: 800; color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .m-artist { font-size: calc(16 * var(--u)); font-weight: 700; color: var(--title-accent); margin-top: calc(2 * var(--u)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .m-transport { margin-top: calc(10 * var(--u)); display: flex; align-items: center; justify-content: center; gap: calc(18 * var(--u)); }

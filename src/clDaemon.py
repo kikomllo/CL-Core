@@ -19,7 +19,8 @@ from nlp.clIntentEngine import IntentEngine
 from nlp.clSLM import SLMInferenceEngine, ReplySLMEngine
 from utils.clActionRouter import ActionRouter
 from utils.clLatency import LatencyTrace
-from utils.clConfirm import is_affirmative, is_shutdown_request
+from utils.clConfirm import is_affirmative, is_shutdown_request, is_restart_request
+from utils.clWindowNames import window_key
 
 # Powering the computer off by voice: an exact phrase, a spoken yes, then a delay in which "cancel" still stops it (see utils/clConfirm.py).
 POWEROFF_CONFIRM_S = 20          # how long the question waits for its answer (it includes the time the question takes to be spoken)
@@ -57,6 +58,8 @@ class CentralDaemon:
 
         self.stt_corrections = nlp_rules.get("stt_corrections", {})
 
+        self._error_spoken_at = 0.0                      # monotonic time an actuator error was last spoken (see _speak_natural_reply)
+
         # --- UNIFIED STATE MACHINE & DIALOGUE MEMORY ---
         self.active_context = {
             "type": None, 
@@ -82,6 +85,7 @@ class CentralDaemon:
         # Unknown until the first jarvis/sys/light_status arrives -- default to
         # "on" so the lights-off suggestion can't fire on a false assumption.
         self.any_light_on: bool = True
+        self.plug_names: set = set()                          # lower-case names of the smart plugs, from light_status (their replies are not about lights)
 
         # --- DYNAMIC PROACTIVE FOLLOW-UPS ---
         # Per-candidate-id cooldown: candidate_id -> unix timestamp before which
@@ -273,6 +277,7 @@ class CentralDaemon:
         confirmation and the chosen suggestion_text is appended afterward."""
         trace = self._trace
         reply_text = None
+        started = time.monotonic()
         if self.reply_slm.enabled:
             try:
                 reply_text = await asyncio.wait_for(
@@ -286,6 +291,9 @@ class CentralDaemon:
 
         if trace:
             trace.mark("t_reply_ready")
+
+        if self._error_spoken_at >= started:
+            return                                           # the actuator already said it failed: an optimistic "done" now would contradict it
 
         if reply_text:
             final_reply = f"{reply_text} {suggestion_text}" if suggestion_text else reply_text
@@ -327,12 +335,34 @@ class CentralDaemon:
             
         return False
 
+    @staticmethod
+    def _resolve_window_target(command: Dict[str, Any], action_id: str) -> Tuple[Dict[str, Any], str]:
+        """"open / close <name>" is one intent for two things: a window of the dashboard (the name is turned into its key) or, when the name is none, an app on
+        the computer (`terminal.open` / `terminal.close`, which looks it up in system.json)."""
+        if action_id not in ("ui.show", "ui.hide"):
+            return command, action_id
+        name = str(command.get("window") or command.get("target") or "")
+        key = window_key(name)
+        if key:
+            return {**{k: v for k, v in command.items() if k != "target"}, "window": key}, action_id
+        app_id = "terminal.open" if action_id == "ui.show" else "terminal.close"
+        return {**{k: v for k, v in command.items() if k not in ("window", "target")}, "target": name.strip()}, app_id
+
+    def _targets_plug(self, action_id: str, payload: Dict[str, Any]) -> bool:
+        """Is this light.set aimed at a device whose `kind` is plug (from light_status; the name means nothing, the user chose it)?"""
+        target = str(payload.get("light_target") or "").lower()
+        return action_id == "light.set" and bool(target) and target in self.plug_names and payload.get("action") in ("on", "off", "toggle")
+
+    def _plug_reply_command(self, action_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """A light.set to a plug: its template reply is "<name> off", not "Lights off" (the key becomes plug_off / plug_on / plug_toggle)."""
+        return {**payload, "action": f"plug_{payload['action']}"} if self._targets_plug(action_id, payload) else payload
+
     def _authorise_dispatch(self, action_id: str) -> bool:
         """The one gate before an action is sent: a shutdown goes out only with the authorisation the spoken yes set (once), whatever else produced it."""
-        if action_id != "terminal.shutdown":
+        if action_id not in ("terminal.shutdown", "terminal.restart"):
             return True
         if not self._poweroff_authorised:
-            logging.error("[POWER] Refused a shutdown that was not confirmed by voice.")
+            logging.error(f"[POWER] Refused a {action_id.split('.')[1]} that was not confirmed by voice.")
             return False
         self._poweroff_authorised = False
         return True
@@ -570,16 +600,19 @@ class CentralDaemon:
             return [({"text": clean_text}, "claude.ask")], None
 
         if self.active_context["type"] == "poweroff_confirm":
+            restart = self.active_context.get("kind") == "restart"
+            word, noun, action_id = ("restart", "Restart", "terminal.restart") if restart else ("shutdown", "Shutdown", "terminal.shutdown")
             self.active_context = {"type": None, "expires_at": 0.0}
             if is_affirmative(clean_text):
-                logging.warning(f"[POWER] Shutdown confirmed by voice ('{clean_text}'): the computer shuts down in {POWEROFF_DELAY_S} s unless cancelled.")
+                logging.warning(f"[POWER] {noun} confirmed by voice ('{clean_text}'): the computer will {'restart' if restart else 'shut down'} in {POWEROFF_DELAY_S} s unless cancelled.")
                 self._poweroff_authorised = True
+                say = f"Restarting in {POWEROFF_DELAY_S} seconds." if restart else f"Shutting down in {POWEROFF_DELAY_S} seconds."
                 return [
-                    ({"action": "shutdown", "delay": POWEROFF_DELAY_S, "silent": True}, "terminal.shutdown"),
-                    ({"text": f"Shutting down in {POWEROFF_DELAY_S} seconds. Say cancel to stop it.", "skip_ducking": True, "ignore_silent": True}, "system.speak"),
+                    ({"action": word, "delay": POWEROFF_DELAY_S, "silent": True}, action_id),
+                    ({"text": f"{say} Say cancel to stop it.", "skip_ducking": True, "ignore_silent": True}, "system.speak"),
                 ], None
-            logging.info(f"[POWER] Shutdown not confirmed ('{clean_text}'): cancelled.")
-            return [({"text": "Shutdown cancelled.", "skip_ducking": True, "ignore_silent": True}, "system.speak")], None
+            logging.info(f"[POWER] {noun} not confirmed ('{clean_text}'): cancelled.")
+            return [({"text": f"{noun} cancelled.", "skip_ducking": True, "ignore_silent": True}, "system.speak")], None
 
         if self.active_context["type"] == "spotify_choice" and choice_num is not None:
             self.active_context["type"] = None
@@ -644,6 +677,14 @@ class CentralDaemon:
             elif self.nlp.is_abort_command(clean_text):
                 return [({"action": "abort"}, "system.abort")], None
 
+        if self.active_context["type"] == "reminder_delete":
+            reminders = self.active_context.get("reminders", [])
+            self.active_context = {"type": None, "expires_at": 0.0}
+            if choice_num is not None and 0 <= choice_num < len(reminders):
+                return [({"id": reminders[choice_num].get("id")}, "reminder.delete")], None
+            elif self.nlp.is_abort_command(clean_text):
+                return [({"action": "abort"}, "system.abort")], None
+
         if self.active_context["type"] == "light_rename_target":
             self.active_context["type"] = None
             if self.nlp.is_abort_command(clean_text): return [({"action": "abort"}, "system.abort")], None
@@ -674,6 +715,10 @@ class CentralDaemon:
             self.active_context = {"type": "poweroff_confirm", "expires_at": time.time() + POWEROFF_CONFIRM_S}
             logging.warning("[POWER] Shutdown requested by voice: asking for confirmation.")
             return [({"text": "Shut down the computer, sir? Say yes to confirm.", "request_reply": True, "skip_ducking": True, "ignore_silent": True}, "system.speak")], None
+        if is_restart_request(clean_text):
+            self.active_context = {"type": "poweroff_confirm", "kind": "restart", "expires_at": time.time() + POWEROFF_CONFIRM_S}
+            logging.warning("[POWER] Restart requested by voice: asking for confirmation.")
+            return [({"text": "Restart the computer, sir? Say yes to confirm.", "request_reply": True, "skip_ducking": True, "ignore_silent": True}, "system.speak")], None
 
         # 4. Standard Fast-Path (0.01s Pattern Match)
         if not self._is_complex_request(clean_text, payload_data):
@@ -911,7 +956,9 @@ class CentralDaemon:
                             try:
                                 payload = json.loads(payload_data)
                                 lights = payload.get("lights", [])
-                                self.any_light_on = any(l.get("is_on") for l in lights if not l.get("offline"))
+                                self.plug_names = {str(l.get("name", "")).lower() for l in lights if l.get("kind") == "plug"}
+                                # a plug (the heater) is not a light: it must not stop "turn the lights off?" from being offered
+                                self.any_light_on = any(l.get("is_on") for l in lights if not l.get("offline") and l.get("kind") != "plug")
                             except Exception:
                                 pass
 
@@ -1029,6 +1076,7 @@ class CentralDaemon:
                                 # open a silent 7s no-wake-word window after every action, which looked like a
                                 # random mic-open when no follow-up was asked.
                                 for command, action_id in intents:
+                                    command, action_id = self._resolve_window_target(command, action_id)
                                     if audio_path and "audio_path" not in command:
                                         command["audio_path"] = audio_path
                                         
@@ -1107,9 +1155,9 @@ class CentralDaemon:
                                             # so let the actuator's own feedback speak for these instead.
                                             actuator_self_reports = (
                                                 (action_id == "system.discovery" and action in (
-                                                    "intent_rename_light", "intent_remove_light", "intent_set_default_light"
+                                                    "intent_rename_light", "intent_remove_light", "intent_set_default_light", "list_saved"
                                                 ))
-                                                or action_id in ("alarm.create", "reminder.create", "calendar.create", "calendar.read", "alarm.deactivate")
+                                                or action_id in ("reminder.list", "reminder.pick_delete", "alarm.create", "reminder.create", "calendar.create", "calendar.read", "alarm.deactivate", "todo.finish", "todo.remove", "calendar.remove")
                                                 or action_id.startswith("monitor.")
                                             )
 
@@ -1130,9 +1178,11 @@ class CentralDaemon:
                                             # template if the reply model can't produce one in time.
                                             elif not is_spotify_status and not actuator_self_reports and not is_silent and not self.silent_mode:
                                                 args_for_reply = {k: v for k, v in command.items() if k != "audio_path"}
+                                                if self._targets_plug(action_id, command):
+                                                    args_for_reply["kind"] = "plug"                    # the reply model cannot tell a plug from a light by its name
                                                 fallback_payload = {
                                                     "target_topic": topic_out,
-                                                    "command": payload_out,
+                                                    "command": self._plug_reply_command(action_id, payload_out),
                                                     "followup_text": suggestion_text if should_followup else None
                                                 }
                                                 asyncio.create_task(self._speak_natural_reply(
@@ -1245,6 +1295,10 @@ class CentralDaemon:
                                         msg = "You have no active alarms scheduled."
                                     await client.publish("jarvis/sys/speak", json.dumps({"text": msg, "request_reply": True if alarms else False}))
 
+                                elif device == 'reminders' and fb.get('action') == 'request_delete_selection':
+                                    self.active_context = {"type": "reminder_delete", "expires_at": time.time() + 30.0, "reminders": fb.get('reminders', [])}
+                                    await client.publish("jarvis/sys/speak", json.dumps({"text": msg, "request_reply": True}))
+
                                 elif device == 'smart_lights' and fb.get('action') == 'request_naming':
                                     self.active_context = {"type": "discovery_name", "expires_at": time.time() + 30.0, "temp_name": fb.get('temp_name')}
                                     msg = fb.get('message', '') + " What would you like to call this light?"
@@ -1288,7 +1342,7 @@ class CentralDaemon:
                                     await client.publish("jarvis/sys/speak", json.dumps({"text": msg, "request_reply": True}))
 
                                 else:
-                                    is_spotify = (device == 'spotify')
+                                    is_spotify = (device in ('spotify', 'terminal'))          # a successful terminal action is already answered by its reply template
                                     is_success = (fb.get('status') == 'success')
                                     is_silent = fb.get('silent', False)
                                     
@@ -1297,6 +1351,8 @@ class CentralDaemon:
                                             pass 
                                         else:
                                             text_to_speak = msg if isinstance(msg, str) else str(msg)
+                                            if not is_success:
+                                                self._error_spoken_at = time.monotonic()
                                             await client.publish("jarvis/sys/mic_control", json.dumps({"action": "cancel"}))
                                             await client.publish("jarvis/sys/tts_stop", "stop")
                                             await client.publish("jarvis/sys/speak", json.dumps({

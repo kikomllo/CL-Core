@@ -4,7 +4,10 @@
     "vs": { "linux": "code", "linux_kill": "code", "windows": "code.cmd", "windows_kill": "Code.exe" },
     "terminal": { "linux": "gnome-terminal", "windows": "wt.exe", "windows_kill": "WindowsTerminal.exe" },
     "discord": { "linux": "/usr/bin/flatpak run --branch=stable --arch=x86_64 com.discordapp.Discord", "linux_kill": "Discord", "windows": "Update.exe --processStart Discord.exe", "windows_kill": "Discord.exe" },
-    "spotify": { "linux": "spotify", "windows": "spotify.exe" }
+    "spotify": { "linux": "spotify", "windows": "spotify.exe" },
+    "firefox": { "linux": "firefox", "windows": "start \"\" firefox", "windows_kill": "firefox.exe" },
+    "chrome": { "linux": "google-chrome", "linux_kill": "chrome", "windows": "start \"\" chrome", "windows_kill": "chrome.exe" },
+    "edge": { "linux": "microsoft-edge", "linux_kill": "msedge", "windows": "start \"\" msedge", "windows_kill": "msedge.exe" }
   },
   "folders": {
     "downloads": "~/Downloads",

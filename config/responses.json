@@ -1,6 +1,6 @@
 {
   "mqtt": {
-    "home/room/desk_light/set": {
+    "home/room/all/set": {
       "on": [
         "At your service sir. Lights on.",
         "Powering them up.",
@@ -23,6 +23,17 @@
       ],
       "temp": [
         "Calibrating temperature spectrum."
+      ],
+      "plug_on": [
+        "Switching the {light_target} on, sir.",
+        "{light_target} on."
+      ],
+      "plug_off": [
+        "Switching the {light_target} off, sir.",
+        "{light_target} off."
+      ],
+      "plug_toggle": [
+        "Toggling the {light_target}, sir."
       ]
     },
     "pc/spotify/control": {
@@ -77,6 +88,26 @@
       ],
       "status_idle": [
         "Nothing is currently playing sir."
+      ],
+      "shuffle_on": [
+        "Shuffling, sir.",
+        "Mixing it up."
+      ],
+      "shuffle_off": [
+        "Shuffle off, sir.",
+        "Back to the proper order."
+      ],
+      "repeat_track": [
+        "Repeating this track, sir.",
+        "On repeat."
+      ],
+      "repeat_context": [
+        "Repeating the playlist, sir.",
+        "The whole playlist on repeat."
+      ],
+      "repeat_off": [
+        "Repeat off, sir.",
+        "No more looping."
       ]
     },
     "system/discovery": {
@@ -107,7 +138,30 @@
         "Rebooting the master operating system."
       ],
       "volume": [
-        "Adjusting master system volume to {level} percent."
+        "Setting the system volume to {volume} percent."
+      ],
+      "volume_up": [
+        "Turning it up.",
+        "Volume up, sir."
+      ],
+      "volume_down": [
+        "Turning it down.",
+        "Volume down, sir."
+      ],
+      "mute": [
+        "Muting the system, sir."
+      ],
+      "unmute": [
+        "Sound restored."
+      ],
+      "eco_mode_on": [
+        "Powering down the display, sir."
+      ],
+      "eco_mode_off": [
+        "Waking the display."
+      ],
+      "search": [
+        "Searching the web for {target}."
       ]
     },
     "jarvis/sys/mic_control": {
@@ -128,6 +182,14 @@
       "set_overlay": [
         "Switching to overlay mode.",
         "Minimizing the interface, sir."
+      ],
+      "show_window": [
+        "Opening the {window}, sir.",
+        "Bringing up the {window}."
+      ],
+      "hide_window": [
+        "Closing the {window}.",
+        "Putting the {window} away, sir."
       ]
     },
     "jarvis/sys/speak": {
@@ -137,6 +199,13 @@
         "Awaiting instructions.",
         "How can I help?",
         "Listening."
+      ]
+    },
+    "jarvis/sys/note/create": {
+      "create": [
+        "Noted, sir.",
+        "Written down.",
+        "Consider it noted."
       ]
     }
   },
